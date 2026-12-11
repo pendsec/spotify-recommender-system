@@ -100,6 +100,12 @@ def evaluate(
     if unknown:
         raise typer.BadParameter(f"Unknown pipeline(s) {unknown}; have {sorted(cfg.pipelines)}")
 
+    from spotify_recsys.pipeline import check_no_leakage
+
+    try:
+        check_no_leakage(cfg, split)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from None
     playlists_path = cfg.data.playlists_path(split)
     if not playlists_path.exists():
         raise typer.BadParameter(f"{playlists_path} not found; run `recsys make-playlists`")

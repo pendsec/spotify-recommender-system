@@ -6,14 +6,15 @@ from conftest import ROOT
 from typer.testing import CliRunner
 
 from spotify_recsys.cli import app
-from spotify_recsys.config import ComponentSpec, PipelineSpec
+from spotify_recsys.config import ComponentSpec, PipelineSpec, load_config
 from spotify_recsys.evaluation.evaluate import (
     comparison_table,
     evaluate_pipeline,
     headline_metrics,
     save_result,
 )
-from spotify_recsys.evaluation.playlists import EvalPlaylist, PlaylistSampler
+from spotify_recsys.evaluation.playlists import EvalPlaylist, PlaylistSampler, load_playlists
+from spotify_recsys.experiments import _Benchmarks
 from spotify_recsys.pipeline import Recommendation, build_pipeline
 
 KS = [5, 10]
@@ -82,6 +83,7 @@ def test_cli_end_to_end(tmp_path, raw):
         "base": str(config_path),
         "pipelines": ["genre_content"],
         "variants": {"plain": {}, "rca": {"features.projection": "rca"}},
+        "grid": {"playlists.mood_bandwidth": [1.0, None]},  # 1.0 = on disk; None = re-sampled
         "output_dir": str(tmp_path / "sweeps"),
     }
     experiment_path = tmp_path / "experiment.yaml"
@@ -103,6 +105,14 @@ def test_cli_end_to_end(tmp_path, raw):
 
     result = runner.invoke(app, ["sweep", str(experiment_path)])
     assert result.exit_code == 0, result.output
-    assert "| plain | genre_content |" in result.stdout
-    assert "| rca | genre_content |" in result.stdout
+    for label in ("plain mood_bandwidth=1.0", "rca mood_bandwidth=None"):
+        assert f"| {label} | genre_content |" in result.stdout
     assert list((tmp_path / "sweeps").glob("*_smoke/results.csv"))
+
+    # Re-sampling with the base settings reproduces the playlists on disk exactly.
+    base = load_config(config_path)
+    assert _Benchmarks(base)._sample(base, "val") == load_playlists(base.data.playlists_path("val"))
+
+    # A learned metric can't be evaluated on the playlists it was fit on.
+    result = runner.invoke(app, ["evaluate", "--split", "train", "--config", str(config_path)])
+    assert result.exit_code != 0 and "evaluate on another split" in result.output

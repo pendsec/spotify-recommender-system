@@ -7,9 +7,10 @@ Given the tracks already in a playlist, recommend tracks to add. The data is the
 from simple baselines up to learned rankers, learned embeddings, and an LLM agent that steers
 recommendations from natural language.
 
-**Status:** Phase 0 (foundations) is done. Phase 1 is nearly done: the
-[exploratory analysis](notebooks/01_eda.ipynb), feature engineering with a learned metric, and
-a genre-constrained content heuristic that beats the best baseline by 53% on recall@100 (test).
+**Status:** Phases 0 and 1 are done: the [exploratory analysis](notebooks/01_eda.ipynb),
+feature engineering with a learned metric, a genre-constrained content heuristic that beats the
+best baseline by 53% on recall@100 (test), and a check of how that result depends on the
+benchmark's assumptions.
 Next steps are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Architecture
@@ -200,6 +201,37 @@ the feature fixes. Sweeps are in `configs/experiments/`.
   diversity@10 goes from 0.38 at the chosen width to 0.46 at twice the width, for 5% less
   recall@100.
 
+### Sensitivity: how much do these results depend on the benchmark? (val)
+
+The benchmark builds playlists from genre, popularity, and mood, so the results above depend on
+how strong each signal is. `configs/experiments/sensitivity.yaml` re-samples the train and val
+playlists under other settings and re-runs the methods, with pipeline settings fixed at their
+tuned values and the learned metric re-fit on each variant. Recall@100 of `genre_content`
+(engineered) relative to `genre_popularity`:
+
+| popularity_bias \ mood_bandwidth | 0.5 (tight moods) | 1.0 (default) | 2.0 (loose) | none |
+|---|---:|---:|---:|---:|
+| 0 (popularity plays no part) | +238% | +72% | +3% | 0% |
+| 0.5 | +214% | +62% | 0% | 0% |
+| 1.0 (default) | +189% | **+47%** | −5% | 0% |
+| 2.0 | +140% | +37% | −9% | −12% |
+
+- **Where playlists are coherent in mood (bandwidth ≤ 1), every conclusion holds** at every
+  popularity setting: `genre_content` > `genre_popularity` > global `content_knn` (last
+  everywhere), and the learned metric beats v0 features by 9–36%.
+- **Where mood coherence is weak or absent, the advantage disappears**, and with a strong
+  popularity bias `genre_content` loses by up to 12%. The balance between its sound and
+  popularity terms was tuned on the default benchmark and does not transfer. This is the main
+  argument for learning the combination instead (Phase 3).
+- **The learned metric mostly fails safe.** With no mood signal, KISSME gives every feature zero
+  weight in 3 of 4 settings, and `genre_content` then matches `genre_popularity` exactly. With
+  v0 features the sound term is pure noise there and costs 6–15%.
+- **One weakness:** at `popularity_bias` 2 with no mood signal, KISSME learned a small spurious
+  weight on liveness. The kernel width is relative to the seeds' spread, which erases the
+  metric's overall scale, so that near-zero metric still got full influence. KISSME distances
+  sit on a log-likelihood scale, so an absolute kernel width would let a weak metric have a weak
+  effect (on the roadmap).
+
 ### v0 baselines (val)
 
 The Phase 0 baselines with v0 features, for reference. Phase 0 matched hits by track ID
@@ -231,7 +263,7 @@ What the baselines show:
 
 ```
 configs/default.yaml   data paths, features, benchmark settings, named pipelines
-configs/experiments/   sweeps: feature ablation, tuning, Phase 1 summary
+configs/experiments/   sweeps: feature ablation, tuning, Phase 1 summary, sensitivity
 src/spotify_recsys/
   data/                download.py (kagglehub), preprocess.py (raw CSV -> tracks.parquet)
   catalog.py           tracks + feature matrix + genre matrix, addressed by integer index

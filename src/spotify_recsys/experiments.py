@@ -7,8 +7,13 @@ then lists changes to apply. Each change sets one config value by dotted path, e
 - `variants`: named sets of changes, e.g. one per feature-engineering step.
 - `grid`: paths mapped to lists of values. Every combination runs, for every variant.
 
-Catalogs are cached per feature config, so a grid over pipeline parameters encodes features
-once. Results go to artifacts/sweeps/<stamp>_<name>/ as CSV and a markdown table.
+Changes to `playlists.*` (benchmark settings such as `popularity_bias`) re-sample the
+benchmark in memory with the same seeds, including the training playlists that learned
+features are fit on. The files in data/processed are only used for the base settings.
+
+Catalogs and playlists are cached, so a grid over pipeline parameters encodes features and
+samples playlists once. Results go to artifacts/sweeps/<stamp>_<name>/ as CSV and a markdown
+table.
 """
 
 from __future__ import annotations
@@ -25,15 +30,15 @@ import yaml
 from pydantic import BaseModel, Field
 
 from spotify_recsys.catalog import Catalog
-from spotify_recsys.config import Config
+from spotify_recsys.config import Config, load_config
 from spotify_recsys.evaluation.evaluate import (
     EvalResult,
     evaluate_pipeline,
     format_metric,
     markdown_table,
 )
-from spotify_recsys.evaluation.playlists import EvalPlaylist, load_playlists
-from spotify_recsys.pipeline import build_pipeline, load_catalog
+from spotify_recsys.evaluation.playlists import EvalPlaylist, PlaylistSampler, load_playlists
+from spotify_recsys.pipeline import build_pipeline, check_no_leakage, load_catalog
 
 
 class SweepSpec(BaseModel):
@@ -88,25 +93,30 @@ def expand(spec: SweepSpec) -> Iterator[tuple[str, Config]]:
 
 
 def run_sweep(spec: SweepSpec, progress: Callable[[str], None] | None = None) -> list[SweepRun]:
+    benchmarks = _Benchmarks(load_config(spec.base))
     catalogs: dict[str, Catalog] = {}
-    playlists: dict[Path, list[EvalPlaylist]] = {}
     runs = []
     for label, config in expand(spec):
         unknown = sorted(set(spec.pipelines) - set(config.pipelines))
         if unknown:
             raise ValueError(f"Unknown pipeline(s) {unknown}; have {sorted(config.pipelines)}")
+        check_no_leakage(config, spec.split)
+
         key = f"{config.data.tracks_path}|{config.features.model_dump_json()}"
+        fit_playlists = None
+        if config.features.learned:
+            fit_playlists = benchmarks.get(config, config.features.fit_split)
+            key += f"|{config.playlists.model_dump_json()}"
         if key not in catalogs:
-            catalogs[key] = load_catalog(config)
-        path = config.data.playlists_path(spec.split)
-        if path not in playlists:
-            playlists[path] = load_playlists(path)[: spec.limit]
+            catalogs[key] = load_catalog(config, fit_playlists)
+        playlists = benchmarks.get(config, spec.split)[: spec.limit]
+
         for name in spec.pipelines:
             pipeline_spec = config.pipelines[name]
             result = evaluate_pipeline(
                 name,
                 build_pipeline(pipeline_spec, catalogs[key]),
-                playlists[path],
+                playlists,
                 config.evaluation.ks,
                 spec.split,
                 spec={"variant": label, **pipeline_spec.model_dump()},
@@ -116,6 +126,36 @@ def run_sweep(spec: SweepSpec, progress: Callable[[str], None] | None = None) ->
                 metric = f"recall@{max(config.evaluation.ks)}"
                 progress(f"{label} / {name}: {metric} {result.summary[metric]:.4f}")
     return runs
+
+
+class _Benchmarks:
+    """Playlists per (benchmark settings, split): from disk for the base settings, else sampled."""
+
+    def __init__(self, base: Config):
+        self.base = base
+        self._cache: dict[tuple[str, str], list[EvalPlaylist]] = {}
+        self._sampling_catalogs: dict[Path, Catalog] = {}
+
+    def get(self, config: Config, split: str) -> list[EvalPlaylist]:
+        on_disk = config.playlists == self.base.playlists and config.data == self.base.data
+        key = ("disk" if on_disk else config.playlists.model_dump_json(), split)
+        if key not in self._cache:
+            self._cache[key] = (
+                load_playlists(config.data.playlists_path(split))
+                if on_disk
+                else self._sample(config, split)
+            )
+        return self._cache[key]
+
+    def _sample(self, config: Config, split: str) -> list[EvalPlaylist]:
+        if split not in config.playlists.splits:
+            raise ValueError(f"split {split!r} is not in playlists.splits")
+        path = config.data.tracks_path
+        if path not in self._sampling_catalogs:
+            # The sampler never uses model features, so plain ones will do.
+            self._sampling_catalogs[path] = Catalog.load(path, config.features.audio_columns)
+        sampler = PlaylistSampler(self._sampling_catalogs[path], config.playlists)
+        return sampler.sample(config.playlists.splits[split], split)
 
 
 def sweep_frame(runs: list[SweepRun]) -> pd.DataFrame:

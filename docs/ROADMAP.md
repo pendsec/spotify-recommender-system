@@ -13,7 +13,7 @@ milestones) and a short note on what worked and what didn't.
       kNN, RRF hybrid)
 - [x] Config-driven pipelines, CLI, tests on a synthetic catalog, CI
 
-## Phase 1: EDA, features, and a strong heuristic
+## Phase 1: EDA, features, and a strong heuristic ✅
 
 *Skills: EDA, feature engineering, experiment hygiene*
 
@@ -35,9 +35,13 @@ milestones) and a short note on what worked and what didn't.
       genres, plus genre-affinity and popularity terms
 - [x] **Target: beat `genre_popularity`.** Test recall@100 0.256 vs. 0.168 (+53%), NDCG@10
       0.074 vs. 0.040. Hits are now matched at the song level, and lists never repeat a song
-- [ ] Sensitivity check: do the method rankings still hold when `popularity_bias` and
-      `mood_bandwidth` change? This matters more now that the learned metric has been shown to
-      find the sampling recipe.
+- [x] Sensitivity check (`configs/experiments/sensitivity.yaml`): the rankings hold wherever
+      playlists are coherent in mood. With weak or no mood coherence, `genre_content`'s
+      hand-tuned balance of sound and popularity stops transferring and it can trail
+      `genre_popularity` by up to 12%. KISSME mostly fails safe (zero weights when there is
+      nothing to learn).
+- [ ] Follow-up: use an absolute kernel width in KISSME space instead of the median heuristic,
+      so a weak learned metric has a weak effect
 - [ ] Deferred: merge identical genre labels before sampling (`singer-songwriter` and
       `songwriter` are the same 1,000 tracks). No val playlist is affected, and changing the
       sampler re-draws every playlist, so do it together with the next benchmark change.
@@ -70,6 +74,9 @@ milestones) and a short note on what worked and what didn't.
       song's copies) with a zero-popularity flag, popularity percentile within the genre, and
       the genre's audio separability. From Phase 1: the `genre_content` score and its three
       terms, and distances in the KISSME space. The baseline to beat is `genre_content`.
+- [ ] Re-run the sensitivity grid with the learned ranker. The Phase 1 check showed that fixed
+      combination weights don't transfer when the mix of signals changes; a ranker trained on
+      each variant's train playlists should adapt
 - [ ] LightGBM with the `lambdarank` objective; tune with Optuna on val; SHAP and ablations
 - [ ] Pointwise logistic-regression baseline to test whether listwise training actually helps
 

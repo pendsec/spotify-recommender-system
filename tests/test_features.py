@@ -5,7 +5,7 @@ from conftest import AUDIO
 
 from spotify_recsys.catalog import Catalog
 from spotify_recsys.config import FeatureConfig
-from spotify_recsys.features import FeatureEncoder, within_group_covariance
+from spotify_recsys.features import FeatureEncoder, kissme, within_group_covariance
 
 
 def config(**kwargs) -> FeatureConfig:
@@ -102,6 +102,14 @@ def test_kissme_ignores_features_that_only_separate_genres(tracks):
 
     full = FeatureEncoder(config(projection="kissme")).fit(tracks, groups).input_weights()
     assert full.idxmax() == "valence"
+
+
+@pytest.mark.parametrize("diagonal", [True, False])
+def test_kissme_with_nothing_to_learn_gives_zero_weights(diagonal):
+    # Within-group pairs vary more than across-group pairs: no direction is informative.
+    with pytest.warns(UserWarning, match="zero weight"):
+        projection = kissme(2.0 * np.eye(3), np.eye(3), diagonal=diagonal)
+    np.testing.assert_allclose(projection, 0.0)
 
 
 def test_learned_projection_needs_playlists(tracks):

@@ -97,23 +97,34 @@ class RecommendationPipeline:
         ]
 
 
-def load_catalog(config: Config) -> Catalog:
+def load_catalog(config: Config, fit_playlists: Sequence[EvalPlaylist] | None = None) -> Catalog:
     """Load tracks and encode features as configured.
 
-    Learned projections (rca) are fit on the `features.fit_split` playlists, so that split's
-    file must exist. Evaluate on a different split.
+    Learned projections (rca, kissme) are fit on `fit_playlists`, which default to the
+    `features.fit_split` playlists on disk. Never evaluate on the split they were fit on.
     """
     tracks = pd.read_parquet(config.data.tracks_path)
     groups = None
     if config.features.learned:
-        path = config.data.playlists_path(config.features.fit_split)
-        if not path.exists():
-            raise FileNotFoundError(
-                f"projection {config.features.projection!r} learns from {path}; "
-                "run `recsys make-playlists` first"
-            )
-        groups = playlist_groups(tracks, load_playlists(path))
+        if fit_playlists is None:
+            path = config.data.playlists_path(config.features.fit_split)
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"projection {config.features.projection!r} learns from {path}; "
+                    "run `recsys make-playlists` first"
+                )
+            fit_playlists = load_playlists(path)
+        groups = playlist_groups(tracks, fit_playlists)
     return Catalog.from_tracks(tracks, config.features, groups)
+
+
+def check_no_leakage(config: Config, split: str) -> None:
+    """Learned features must not be evaluated on the playlists they were fit on."""
+    if config.features.learned and split == config.features.fit_split:
+        raise ValueError(
+            f"projection {config.features.projection!r} is fit on the {split!r} playlists; "
+            "evaluate on another split"
+        )
 
 
 def playlist_groups(tracks: pd.DataFrame, playlists: Sequence[EvalPlaylist]) -> list[np.ndarray]:

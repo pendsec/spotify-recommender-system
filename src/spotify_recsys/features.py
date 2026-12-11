@@ -33,6 +33,7 @@ playlists (train by default), never the split being evaluated.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Sequence
 
 import numpy as np
@@ -95,7 +96,8 @@ class FeatureEncoder:
         is just `weights`; for rca it shows what the learned metric emphasizes.
         """
         norms = np.linalg.norm(self._weights[:, None] * self.projection_, axis=1)
-        return pd.Series(norms / norms.mean(), index=self.feature_names)
+        scale = norms.mean() if norms.any() else 1.0
+        return pd.Series(norms / scale, index=self.feature_names)
 
     def _column(self, tracks: pd.DataFrame, col: str) -> np.ndarray:
         """One audio column after imputation, before transforms."""
@@ -173,17 +175,23 @@ def kissme(similar: np.ndarray, dissimilar: np.ndarray, diagonal: bool = False) 
     """Projection W with W @ W.T = PSD part of inv(similar) - inv(dissimilar) (KISSME).
 
     Directions that vary as much between similar pairs as between dissimilar ones get zero
-    weight. With `diagonal`, only the per-feature variances are used.
+    weight. With `diagonal`, only the per-feature variances are used. If no direction is more
+    consistent within groups (e.g. playlists drawn at random from their genres), the projection
+    is all zeros: sound carries no signal, and distance-based scores become constant.
     """
     if diagonal:
         weights = 1.0 / np.diag(similar) - 1.0 / np.diag(dissimilar)
-        if not (weights > 0).any():
-            raise ValueError("no feature is more consistent within groups than across them")
-        return np.diag(np.sqrt(np.clip(weights, 0.0, None)))
-    eigvals, eigvecs = np.linalg.eigh(np.linalg.inv(similar) - np.linalg.inv(dissimilar))
-    if not (eigvals > 0).any():
-        raise ValueError("no direction is more consistent within groups than across them")
-    return eigvecs @ np.diag(np.sqrt(np.clip(eigvals, 0.0, None))) @ eigvecs.T
+        projection = np.diag(np.sqrt(np.clip(weights, 0.0, None)))
+    else:
+        eigvals, eigvecs = np.linalg.eigh(np.linalg.inv(similar) - np.linalg.inv(dissimilar))
+        projection = eigvecs @ np.diag(np.sqrt(np.clip(eigvals, 0.0, None))) @ eigvecs.T
+    if not projection.any():
+        warnings.warn(
+            "kissme: no feature is more consistent within playlists than within genres; "
+            "all features get zero weight",
+            stacklevel=2,
+        )
+    return projection
 
 
 def inverse_sqrt(cov: np.ndarray) -> np.ndarray:
