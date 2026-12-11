@@ -1,0 +1,114 @@
+# Roadmap
+
+Each phase ends with new rows in the README results table (val during development, test at
+milestones) and a short note on what worked and what didn't.
+
+## Phase 0: Foundations ✅
+
+- [x] Download and clean the data: one row per track, genre lists, song-level dedupe key
+- [x] Synthetic playlist benchmark (train/val/test) with popularity bias and mood coherence
+- [x] Metrics: accuracy (Recall, NDCG, R-precision, MRR), beyond accuracy (coverage,
+      diversity, popularity), and latency
+- [x] Two-stage pipeline interfaces and four baselines (popularity, genre popularity, content
+      kNN, RRF hybrid)
+- [x] Config-driven pipelines, CLI, tests on a synthetic catalog, CI
+
+## Phase 1: EDA, features, and a strong heuristic
+
+*Skills: EDA, feature engineering, experiment hygiene*
+
+- [x] `notebooks/01_eda.ipynb`: duplication, genre overlap, feature distributions and
+      correlations, popularity (zeros, genre effects, trends vs. sound), genre separability in
+      audio space (neighbor agreement, t-SNE), artists, explicit content, and a check of the
+      benchmark sampler. Its findings drive the items below and in later phases.
+- [ ] Feature engineering in `features.py`: skew transforms (speechiness, instrumentalness,
+      liveness), a vocal/instrumental flag, per-feature weights or PCA whitening (energy,
+      loudness, and acousticness measure the same intensity axis), key/mode encodings. Treat
+      `tempo == 0` as missing: 157 tracks, mostly white-noise sleep tracks. Sweep on val.
+- [ ] Merge identical genre labels before sampling playlists (`singer-songwriter` and
+      `songwriter` are the same 1,000 tracks)
+- [ ] Fix the centroid failure on two-genre playlists: per-seed kNN (mean or max kernel over
+      seeds), or cluster the seeds and retrieve per cluster
+- [ ] Genre-constrained content retrieval: audio similarity *within* the seed genres. The EDA
+      found that only 13.5% of a track's 10 nearest audio neighbors share a genre with it
+- [ ] **Target: beat `genre_popularity`.** A rough throwaway prototype that multiplied genre
+      affinity, popularity, and mean audio similarity to the seeds reached recall@100 of about
+      0.21 on val, against 0.157
+- [ ] Sensitivity check: do the method rankings still hold when `popularity_bias` and
+      `mood_bandwidth` change?
+
+## Phase 2: Candidate generation that scales
+
+*Skills: retrieval, ANN indexes, systems trade-offs*
+
+- [ ] Candidate-stage metric: recall@N of the merged pool (the ceiling for the ranker), per
+      generator and combined
+- [ ] More generators: same artist or album (two songs by the same artist share a genre 88% of
+      the time), genre co-occurrence, embedding kNN (Phase 4)
+- [ ] ANN index (FAISS or hnswlib) behind `CandidateGenerator.generate`; measure recall vs.
+      latency against brute force
+- [ ] Vectorized batch scoring for evaluation
+
+## Phase 3: Learning to rank
+
+*Skills: supervised ranking, feature pipelines, leakage control, hyperparameter tuning*
+
+- [ ] Training data from the `train` playlists: one row per (playlist, candidate) from the
+      candidate pool, labeled 1 if the candidate is in the holdout. Retrieval supplies hard
+      negatives for free.
+- [ ] Features: retrieval score and rank per source, distance to the seed centroid and to the
+      nearest seed, per-feature deltas vs. the playlist mean and std, genre affinity, artist
+      overlap, popularity, explicit, duration. From the EDA: song-level popularity (max over a
+      song's copies) with a zero-popularity flag, popularity percentile within the genre, and
+      the genre's audio separability
+- [ ] LightGBM with the `lambdarank` objective; tune with Optuna on val; SHAP and ablations
+- [ ] Pointwise logistic-regression baseline to test whether listwise training actually helps
+
+## Phase 4: Learned embeddings and fine-tuning
+
+*Skills: deep learning (PyTorch), contrastive learning, fine-tuning pretrained models*
+
+- [ ] item2vec: word2vec trained on the `train` playlists
+- [ ] Two-tower model: a playlist tower (pooling or attention over the seeds) and an item tower
+      (audio features plus genre and artist embeddings), trained with in-batch negatives and
+      sampled softmax, served as a retriever through the ANN index
+- [ ] Text: embed track, artist, and album names with a pretrained sentence encoder; fine-tune
+      it contrastively on playlist co-occurrence; measure the lift over the frozen encoder. The
+      EDA suggests the biggest gains in language and regional genres (spanish, swedish, malay,
+      turkish), which are the least separable in audio space
+- [ ] Real playlists: this dataset's `track_id`s are Spotify IDs, so they can be joined to the
+      Spotify Million Playlist Dataset (gated; requires registration). Measure the overlap. If
+      it is large enough, real co-occurrence replaces synthetic relevance for both training and
+      evaluation, which is the biggest realism upgrade available.
+
+## Phase 5: Agentic recommendations with an LLM
+
+*Skills: LLM tool use, agent design, LLM evaluation*
+
+- [ ] Natural-language steering on top of the pipeline, e.g. "keep the vibe, but more upbeat
+      and no explicit tracks"
+- [ ] Tools that wrap existing components: `search_tracks`, `describe_playlist` (genre and
+      feature profile), `retrieve_candidates(strategy, filters)`, `rank_candidates`,
+      `get_track_details`. The agent chooses strategies and filters; the ranker still does the
+      scoring.
+- [ ] Claude via tool use in the Anthropic Python SDK (default model `claude-opus-5-5`). The
+      agent loop runs locally, so tools call the in-process models and the agent can be
+      evaluated offline on the same benchmark. If you'd rather have Anthropic host the loop,
+      Managed Agents is an alternative.
+- [ ] LLM reranking with explanations for the top N; compare against LTR on the same benchmark,
+      including cost and latency per request
+- [ ] Evaluation: (a) synthetic intents with known answers (e.g. hold out the high-energy part
+      of a playlist and ask for "more energetic"), (b) the rate at which constraints such as
+      filters are respected, (c) an LLM judge with a rubric, checked against a small
+      hand-labeled set
+
+## Phase 6: Productionization
+
+*Skills: serving, MLOps*
+
+- [ ] FastAPI `/recommend` service in Docker; load test for p50/p95 latency
+- [ ] MLflow experiment tracking in place of the JSON run folders; a model registry for the
+      ranker
+- [ ] Demo UI (Streamlit or Gradio)
+- [ ] Monitoring and online plan: feature drift checks, and an A/B test design with guardrail
+      metrics

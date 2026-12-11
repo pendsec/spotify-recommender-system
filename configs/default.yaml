@@ -1,0 +1,63 @@
+# Default project config. Relative paths resolve against the directory you run `recsys` from
+# (the repo root). Copy this file and pass `--config` to run experiments.
+
+data:
+  raw_dir: data/raw
+  processed_dir: data/processed
+
+features:
+  # Continuous audio features used for content similarity (z-scored before use).
+  audio_columns:
+    - danceability
+    - energy
+    - loudness
+    - speechiness
+    - acousticness
+    - instrumentalness
+    - liveness
+    - valence
+    - tempo
+
+playlists:
+  seed: 42
+  min_size: 20
+  max_size: 50
+  seed_fraction: 0.5      # share of each playlist given to the model; the rest is held out
+  strategies:             # mixture weights over synthetic-playlist generators
+    single_genre: 0.5
+    multi_genre: 0.5
+  splits:                 # playlists per split: fit on train, tune on val, report on test
+    train: 5000
+    val: 1000
+    test: 1000
+
+evaluation:
+  split: val
+  ks: [10, 50, 100]
+  output_dir: artifacts/eval
+
+# Named pipelines: candidate generators (retrieval) feeding a ranker.
+# Generator types: popularity | genre_popularity | content_knn. Ranker types: rrf.
+pipelines:
+  popularity:
+    generators:
+      - type: popularity
+
+  genre_popularity:
+    generators:
+      - type: genre_popularity
+
+  content_knn:
+    generators:
+      - type: content_knn
+        params: {metric: euclidean}
+
+  hybrid:
+    candidates_per_generator: 500
+    generators:
+      - type: content_knn
+        params: {metric: euclidean}
+      - type: genre_popularity
+    ranker:
+      type: rrf
+      params: {k: 60}

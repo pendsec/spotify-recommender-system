@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Data and outputs (regenerate with `make data` / `make eval`)
+data/raw/*
+data/processed/*
+!data/**/.gitkeep
+artifacts/
+mlruns/
+
+# Secrets and local config
+.env
+.env.*
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

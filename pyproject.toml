@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "spotify-recsys"
+version = "0.1.0"
+description = "Playlist-continuation recommender on the Kaggle Spotify Tracks dataset: candidate generation, ranking, and offline evaluation."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "pyarrow>=14",
+    "scipy>=1.11",
+    "scikit-learn>=1.4",
+    "pydantic>=2.5",
+    "pyyaml>=6",
+    "typer>=0.12",
+    "kagglehub>=0.3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+notebooks = ["jupyterlab>=4", "matplotlib>=3.8", "seaborn>=0.13"]
+
+[project.scripts]
+recsys = "spotify_recsys.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/spotify_recsys"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "NPY"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
