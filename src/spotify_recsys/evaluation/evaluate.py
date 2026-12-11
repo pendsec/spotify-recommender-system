@@ -59,18 +59,21 @@ def evaluate_pipeline(
         recs = [r.track_id for r in pipeline.recommend(pl.seed_ids, k=max_k)]
         latency_ms = (time.perf_counter() - start) * 1e3
 
-        relevant = set(pl.holdout_ids)
+        # Match at the song level: any release of a held-out song is a hit.
+        rec_songs = catalog.song_codes[catalog.to_indices(recs)].tolist()
+        relevant = set(catalog.song_codes[catalog.to_indices(pl.holdout_ids)].tolist())
         row: dict[str, Any] = {"playlist_id": pl.playlist_id, "strategy": pl.strategy}
         for k in ks:
-            row[f"recall@{k}"] = M.recall_at_k(recs, relevant, k)
-            row[f"precision@{k}"] = M.precision_at_k(recs, relevant, k)
-            row[f"ndcg@{k}"] = M.ndcg_at_k(recs, relevant, k)
-            row[f"hit_rate@{k}"] = M.hit_rate_at_k(recs, relevant, k)
-        row["r_precision"] = M.r_precision(recs, relevant)
-        row["mrr"] = M.reciprocal_rank(recs, relevant)
+            row[f"recall@{k}"] = M.recall_at_k(rec_songs, relevant, k)
+            row[f"precision@{k}"] = M.precision_at_k(rec_songs, relevant, k)
+            row[f"ndcg@{k}"] = M.ndcg_at_k(rec_songs, relevant, k)
+            row[f"hit_rate@{k}"] = M.hit_rate_at_k(rec_songs, relevant, k)
+        row["r_precision"] = M.r_precision(rec_songs, relevant)
+        row["mrr"] = M.reciprocal_rank(rec_songs, relevant)
 
         top_idx = catalog.to_indices(recs[:k_small])
-        row[f"diversity@{k_small}"] = M.intra_list_diversity(catalog.features[top_idx])
+        # Fixed reference space, so diversity is comparable across feature variants.
+        row[f"diversity@{k_small}"] = M.intra_list_diversity(catalog.reference_features[top_idx])
         row[f"popularity@{k_small}"] = (
             float(catalog.popularity[top_idx].mean()) if len(top_idx) else float("nan")
         )
@@ -111,30 +114,31 @@ def headline_metrics(ks: Sequence[int]) -> list[str]:
 
 def comparison_table(results: Sequence[EvalResult], metrics: Sequence[str]) -> str:
     """Markdown table, one row per pipeline. Ready to paste into the README."""
-    rows = [[r.pipeline, *(_fmt(r.summary.get(m)) for m in metrics)] for r in results]
-    return _markdown(["pipeline", *metrics], rows)
+    rows = [[r.pipeline, *(format_metric(r.summary.get(m)) for m in metrics)] for r in results]
+    return markdown_table(["pipeline", *metrics], rows)
 
 
 def strategy_table(results: Sequence[EvalResult], metric: str) -> str:
     """Markdown table of one metric broken down by playlist strategy."""
     strategies = sorted({s for r in results for s in r.by_strategy})
     rows = [
-        [r.pipeline, *(_fmt(r.by_strategy.get(s, {}).get(metric)) for s in strategies)]
+        [r.pipeline, *(format_metric(r.by_strategy.get(s, {}).get(metric)) for s in strategies)]
         for r in results
     ]
-    return _markdown([f"{metric} by strategy", *strategies], rows)
+    return markdown_table([f"{metric} by strategy", *strategies], rows)
 
 
-def _fmt(value: float | None) -> str:
+def format_metric(value: float | None) -> str:
     if value is None:
         return "-"
     return f"{value:.1f}" if abs(value) >= 10 else f"{value:.4f}"
 
 
-def _markdown(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
-    lines = [
-        "| " + " | ".join(header) + " |",
-        "|" + "|".join(["---"] + ["---:"] * (len(header) - 1)) + "|",
-    ]
+def markdown_table(
+    header: Sequence[str], rows: Sequence[Sequence[str]], label_columns: int = 1
+) -> str:
+    """Markdown table; the first `label_columns` are left-aligned, the rest right-aligned."""
+    align = ["---"] * label_columns + ["---:"] * (len(header) - label_columns)
+    lines = ["| " + " | ".join(header) + " |", "|" + "|".join(align) + "|"]
     lines += ["| " + " | ".join(row) + " |" for row in rows]
     return "\n".join(lines)

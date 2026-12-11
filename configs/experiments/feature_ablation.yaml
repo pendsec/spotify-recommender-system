@@ -1,0 +1,78 @@
+# Feature engineering ablation on val, one EDA-driven step at a time (notebooks/01_eda.ipynb).
+# Steps are cumulative down to +flag. The three projections are alternatives on top of +flag.
+# Every variant spells out all feature settings, so results don't depend on the base config.
+name: feature_ablation
+split: val
+pipelines: [content_knn, genre_content]
+variants:
+  v0:
+    features.impute_tempo: false
+    features.transforms: {}
+    features.flags: []
+    features.projection: none
+  +tempo:
+    features.impute_tempo: true
+    features.transforms: {}
+    features.flags: []
+    features.projection: none
+  +tails_log:
+    features.impute_tempo: true
+    features.transforms: {speechiness: log, liveness: log, instrumentalness: log}
+    features.flags: []
+    features.projection: none
+  +tails:
+    features.impute_tempo: true
+    features.transforms: {speechiness: quantile, liveness: quantile, instrumentalness: quantile}
+    features.flags: []
+    features.projection: none
+  +flag:
+    features.impute_tempo: true
+    features.transforms: {speechiness: quantile, liveness: quantile, instrumentalness: quantile}
+    features.flags: [instrumental]
+    features.projection: none
+  +flag +whiten:
+    features.impute_tempo: true
+    features.transforms: {speechiness: quantile, liveness: quantile, instrumentalness: quantile}
+    features.flags: [instrumental]
+    features.projection: whiten
+  +flag +rca_diag:
+    features.impute_tempo: true
+    features.transforms: {speechiness: quantile, liveness: quantile, instrumentalness: quantile}
+    features.flags: [instrumental]
+    features.projection: rca_diag
+  +flag +rca:
+    features.impute_tempo: true
+    features.transforms: {speechiness: quantile, liveness: quantile, instrumentalness: quantile}
+    features.flags: [instrumental]
+    features.projection: rca
+  +flag +kissme_diag:
+    features.impute_tempo: true
+    features.transforms: {speechiness: quantile, liveness: quantile, instrumentalness: quantile}
+    features.flags: [instrumental]
+    features.projection: kissme_diag
+  +flag +kissme:
+    features.impute_tempo: true
+    features.transforms: {speechiness: quantile, liveness: quantile, instrumentalness: quantile}
+    features.flags: [instrumental]
+    features.projection: kissme
+  v0 +kissme:
+    features.impute_tempo: false
+    features.transforms: {}
+    features.flags: []
+    features.projection: kissme
+  # Do the hand-built steps still matter under the learned metric?
+  v0 +kissme_diag:
+    features.impute_tempo: false
+    features.transforms: {}
+    features.flags: []
+    features.projection: kissme_diag
+  +tempo +kissme_diag:
+    features.impute_tempo: true
+    features.transforms: {}
+    features.flags: []
+    features.projection: kissme_diag
+  +tails +kissme_diag:
+    features.impute_tempo: true
+    features.transforms: {speechiness: quantile, liveness: quantile, instrumentalness: quantile}
+    features.flags: []
+    features.projection: kissme_diag

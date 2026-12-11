@@ -26,9 +26,7 @@ class GenrePopularityGenerator(CandidateGenerator):
     name = "genre_popularity"
 
     def score_all(self, seed_idx: np.ndarray) -> np.ndarray:
-        genres = self.catalog.genre_matrix
-        seed_share = np.asarray(genres[seed_idx].mean(axis=0)).ravel()
-        affinity = genres @ seed_share
+        affinity = self.catalog.genre_affinity(seed_idx)
         scores = affinity * (1.0 + self.catalog.popularity)
         scores[affinity == 0] = -np.inf
         return scores

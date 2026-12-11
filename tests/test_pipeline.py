@@ -26,6 +26,14 @@ def test_recommend_excludes_seeds_and_rereleases(hybrid):
     assert any(len(r.sources) == 2 for r in recs)  # both generators retrieved some tracks
 
 
+def test_recommend_returns_each_song_once(hybrid):
+    # rock-01 and rock-01-single are two releases of one song; only one may be recommended.
+    recs = hybrid.recommend(["jazz-02", "jazz-03"], k=1000)
+    songs = hybrid.catalog.song_codes[hybrid.catalog.to_indices([r.track_id for r in recs])]
+    assert len(songs) == len(set(songs))
+    assert len({"rock-01", "rock-01-single"} & {r.track_id for r in recs}) == 1
+
+
 def test_recommend_unknown_track(hybrid):
     with pytest.raises(KeyError, match="nope"):
         hybrid.recommend(["nope"])

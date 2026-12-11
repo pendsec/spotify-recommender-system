@@ -21,21 +21,29 @@ milestones) and a short note on what worked and what didn't.
       correlations, popularity (zeros, genre effects, trends vs. sound), genre separability in
       audio space (neighbor agreement, t-SNE), artists, explicit content, and a check of the
       benchmark sampler. Its findings drive the items below and in later phases.
-- [ ] Feature engineering in `features.py`: skew transforms (speechiness, instrumentalness,
-      liveness), a vocal/instrumental flag, per-feature weights or PCA whitening (energy,
-      loudness, and acousticness measure the same intensity axis), key/mode encodings. Treat
-      `tempo == 0` as missing: 157 tracks, mostly white-noise sleep tracks. Sweep on val.
-- [ ] Merge identical genre labels before sampling playlists (`singer-songwriter` and
-      `songwriter` are the same 1,000 tracks)
-- [ ] Fix the centroid failure on two-genre playlists: per-seed kNN (mean or max kernel over
-      seeds), or cluster the seeds and retrieve per cluster
-- [ ] Genre-constrained content retrieval: audio similarity *within* the seed genres. The EDA
-      found that only 13.5% of a track's 10 nearest audio neighbors share a genre with it
-- [ ] **Target: beat `genre_popularity`.** A rough throwaway prototype that multiplied genre
-      affinity, popularity, and mean audio similarity to the seeds reached recall@100 of about
-      0.21 on val, against 0.157
+- [x] Feature engineering in `features.py`, every step configurable and ablated on val:
+      tempo imputation, rank/log transforms for long tails, an instrumental flag, whitening,
+      and learned metrics from the train playlists (RCA, KISSME). The hand-built fixes were
+      neutral on this benchmark. KISSME with same-genre negatives gave +11% recall@100 (+12%
+      on test) and learned weights that recover the benchmark's mood features. Still open:
+      key/mode encodings.
+- [x] `recsys sweep`: config variants and grids from `configs/experiments/`, with results
+      saved per run
+- [x] Fix the centroid failure on two-genre playlists: a kernel density over the seeds. Two-genre
+      recall@100 +15%, single-genre -1%
+- [x] Genre-constrained content retrieval (`genre_content`): sound similarity within the seed
+      genres, plus genre-affinity and popularity terms
+- [x] **Target: beat `genre_popularity`.** Test recall@100 0.256 vs. 0.168 (+53%), NDCG@10
+      0.074 vs. 0.040. Hits are now matched at the song level, and lists never repeat a song
 - [ ] Sensitivity check: do the method rankings still hold when `popularity_bias` and
-      `mood_bandwidth` change?
+      `mood_bandwidth` change? This matters more now that the learned metric has been shown to
+      find the sampling recipe.
+- [ ] Deferred: merge identical genre labels before sampling (`singer-songwriter` and
+      `songwriter` are the same 1,000 tracks). No val playlist is affected, and changing the
+      sampler re-draws every playlist, so do it together with the next benchmark change.
+- [ ] Deferred, same reason: `song_key` misses version suffixes, so "Get Lucky - Radio Edit"
+      and "Get Lucky" count as different songs. Strip suffixes such as "- Radio Edit" and
+      "- Remastered 2011" during preprocessing.
 
 ## Phase 2: Candidate generation that scales
 
@@ -60,7 +68,8 @@ milestones) and a short note on what worked and what didn't.
       nearest seed, per-feature deltas vs. the playlist mean and std, genre affinity, artist
       overlap, popularity, explicit, duration. From the EDA: song-level popularity (max over a
       song's copies) with a zero-popularity flag, popularity percentile within the genre, and
-      the genre's audio separability
+      the genre's audio separability. From Phase 1: the `genre_content` score and its three
+      terms, and distances in the KISSME space. The baseline to beat is `genre_content`.
 - [ ] LightGBM with the `lambdarank` objective; tune with Optuna on val; SHAP and ablations
 - [ ] Pointwise logistic-regression baseline to test whether listwise training actually helps
 

@@ -7,18 +7,29 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
+import numpy as np
+import pandas as pd
+
 from spotify_recsys.candidates import (
     CandidateGenerator,
     ContentKNNGenerator,
+    GenreContentGenerator,
     GenrePopularityGenerator,
     PopularityGenerator,
 )
 from spotify_recsys.catalog import Catalog
-from spotify_recsys.config import ComponentSpec, PipelineSpec
+from spotify_recsys.config import ComponentSpec, Config, PipelineSpec
+from spotify_recsys.evaluation.playlists import EvalPlaylist, load_playlists
 from spotify_recsys.ranking import Ranker, ReciprocalRankFusionRanker
 
 GENERATORS: dict[str, type[CandidateGenerator]] = {
-    cls.name: cls for cls in (PopularityGenerator, GenrePopularityGenerator, ContentKNNGenerator)
+    cls.name: cls
+    for cls in (
+        PopularityGenerator,
+        GenrePopularityGenerator,
+        ContentKNNGenerator,
+        GenreContentGenerator,
+    )
 }
 RANKERS: dict[str, type[Ranker]] = {"rrf": ReciprocalRankFusionRanker}
 
@@ -53,7 +64,11 @@ class RecommendationPipeline:
         return self
 
     def recommend(self, seed_ids: Sequence[str], k: int = 10) -> list[Recommendation]:
-        """Continue a playlist. Never returns the seeds or other releases of the same songs."""
+        """Continue a playlist with k distinct songs, none of them a seed song.
+
+        Excludes the seeds and every other release of them, and keeps only the best-scored
+        release when several releases of one song are candidates.
+        """
         seed_idx = self.catalog.to_indices(seed_ids)
         exclude = self.catalog.exclusion_mask(seed_idx)
 
@@ -67,11 +82,45 @@ class RecommendationPipeline:
             sources[c.idx].append(c.source)
 
         scores = self.ranker.score(seed_idx, candidates)
-        top = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:k]
+        top: list[tuple[int, float]] = []
+        seen_songs: set[int] = set()
+        for idx, score in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0])):
+            song = int(self.catalog.song_codes[idx])
+            if song not in seen_songs:
+                seen_songs.add(song)
+                top.append((idx, score))
+                if len(top) == k:
+                    break
         return [
             Recommendation(str(self.catalog.track_ids[i]), float(s), tuple(sources[i]))
             for i, s in top
         ]
+
+
+def load_catalog(config: Config) -> Catalog:
+    """Load tracks and encode features as configured.
+
+    Learned projections (rca) are fit on the `features.fit_split` playlists, so that split's
+    file must exist. Evaluate on a different split.
+    """
+    tracks = pd.read_parquet(config.data.tracks_path)
+    groups = None
+    if config.features.learned:
+        path = config.data.playlists_path(config.features.fit_split)
+        if not path.exists():
+            raise FileNotFoundError(
+                f"projection {config.features.projection!r} learns from {path}; "
+                "run `recsys make-playlists` first"
+            )
+        groups = playlist_groups(tracks, load_playlists(path))
+    return Catalog.from_tracks(tracks, config.features, groups)
+
+
+def playlist_groups(tracks: pd.DataFrame, playlists: Sequence[EvalPlaylist]) -> list[np.ndarray]:
+    """Row positions of each playlist's tracks (seeds and holdout), for learned features."""
+    index = pd.Index(tracks["track_id"])
+    groups = (index.get_indexer([*p.seed_ids, *p.holdout_ids]) for p in playlists)
+    return [g[g >= 0] for g in groups]
 
 
 def build_pipeline(spec: PipelineSpec, catalog: Catalog) -> RecommendationPipeline:

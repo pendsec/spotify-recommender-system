@@ -17,6 +17,16 @@ features:
     - liveness
     - valence
     - tempo
+  # Feature engineering from notebooks/01_eda.ipynb; ablation in configs/experiments/.
+  impute_tempo: true            # tempo == 0 means "no beat detected", not slow
+  transforms:                   # long-tailed features: map to a normal by rank
+    speechiness: quantile
+    liveness: quantile
+    instrumentalness: quantile
+  flags: [instrumental]         # instrumentalness is close to binary
+  # Metric learned from the train playlists (KISSME, per-feature weights): weights features by
+  # how much more consistent they are within playlists than within genres.
+  projection: kissme_diag
 
 playlists:
   seed: 42
@@ -37,7 +47,7 @@ evaluation:
   output_dir: artifacts/eval
 
 # Named pipelines: candidate generators (retrieval) feeding a ranker.
-# Generator types: popularity | genre_popularity | content_knn. Ranker types: rrf.
+# Generator types: popularity | genre_popularity | content_knn | genre_content. Rankers: rrf.
 pipelines:
   popularity:
     generators:
@@ -61,3 +71,15 @@ pipelines:
     ranker:
       type: rrf
       params: {k: 60}
+
+  # Phase 1: content kNN scored by a kernel density over the seeds instead of their centroid.
+  content_kde:
+    generators:
+      - type: content_knn
+        params: {aggregate: kde, bandwidth: 1.0}
+
+  # Phase 1 heuristic: sound similarity within the seed genres, plus a popularity prior.
+  genre_content:
+    generators:
+      - type: genre_content
+        params: {bandwidth: 0.5, popularity_weight: 1.0, genre_weight: 1.0, aggregate: kde}

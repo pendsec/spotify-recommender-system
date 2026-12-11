@@ -7,10 +7,10 @@ Given the tracks already in a playlist, recommend tracks to add. The data is the
 from simple baselines up to learned rankers, learned embeddings, and an LLM agent that steers
 recommendations from natural language.
 
-**Status:** Phase 0 (foundations) is done: data pipeline, benchmark, metrics, four baselines,
-CLI, tests, and CI. Phase 1 has started with the
-[exploratory analysis](notebooks/01_eda.ipynb). Next steps are in
-[docs/ROADMAP.md](docs/ROADMAP.md).
+**Status:** Phase 0 (foundations) is done. Phase 1 is nearly done: the
+[exploratory analysis](notebooks/01_eda.ipynb), feature engineering with a learned metric, and
+a genre-constrained content heuristic that beats the best baseline by 53% on recall@100 (test).
+Next steps are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Architecture
 
@@ -25,6 +25,7 @@ flowchart LR
         g1[popularity]
         g2[genre popularity]
         g3[content kNN]
+        g4[genre content<br/>Phase 1]
     end
     cg -->|~500 per generator| rank[Ranking<br/>RRF, later LTR]
     rank --> out[Top-K recommendations]
@@ -55,8 +56,9 @@ The `recsys` CLI (`.venv/bin/recsys --help`):
 
 ```bash
 recsys search "daft punk"
-recsys recommend 2Foc5Q5nqNiosCNqttzHof 2cGxRwrMyEAp8dEbuZaVv6 -k 10 --pipeline hybrid
-recsys evaluate -p genre_popularity -p hybrid --split val
+recsys recommend 2Foc5Q5nqNiosCNqttzHof 2cGxRwrMyEAp8dEbuZaVv6 -k 10   # genre_content by default
+recsys evaluate -p genre_popularity -p genre_content --split val
+recsys sweep configs/experiments/feature_ablation.yaml                  # compare config variants
 ```
 
 The download goes through `kagglehub` and worked without Kaggle credentials when this was
@@ -71,8 +73,8 @@ and save it as `~/.kaggle/kaggle.json`.
 | Only 81,206 distinct songs: the same recording appears under several `track_id`s (single, album, compilation) | `song_key` (normalized name + artists). Re-releases of a seed are never recommended, and benchmark playlists never contain a song twice |
 | Popularity differs across a track's duplicate rows (720 tracks) | Keep the max |
 | 1 row with no name, artist, or album | Dropped |
-| 157 tracks with `tempo == 0`, mostly white-noise sleep tracks with no detectable beat | Reported by `recsys preprocess`; to be treated as missing (Phase 1) |
-| Genre labels come from Spotify's genre search and overlap: `singer-songwriter` and `songwriter` are the same 1,000 tracks | Negligible for the benchmark (no val two-genre playlist uses an overlapping pair); merging identical genres is on the roadmap |
+| 157 tracks with `tempo == 0`, mostly white-noise sleep tracks with no detectable beat | Reported by `recsys preprocess`; imputed with the genre's median tempo for modeling (`features.impute_tempo`) |
+| Genre labels come from Spotify's genre search and overlap: `singer-songwriter` and `songwriter` are the same 1,000 tracks | Negligible for the benchmark (no val two-genre playlist uses an overlapping pair). Merging them would re-draw every playlist and break comparisons with earlier results, so it waits until the benchmark changes anyway |
 
 ### Exploratory analysis
 
@@ -121,20 +123,95 @@ the roadmap.
 | Beyond accuracy | catalog coverage, intra-list diversity, mean popularity of recommendations |
 | Systems | p95 latency per request |
 
+Hits are matched at the song level: recommending any release of a held-out song counts, and
+recommendation lists never contain two releases of one song.
+
 Splits: `train` (5k playlists) for fitting learned models, `val` (1k) for development and
 tuning, and `test` (1k) only for milestone numbers. Each run writes `summary.json` and a
 per-playlist CSV to `artifacts/eval/`.
 
 ## Results
 
-v0 baselines on `val` (1,000 playlists). Latency is single-threaded brute force on a laptop.
+### Phase 1 milestone (test)
+
+All tuning happened on `val`; `test` (1,000 playlists) was run once at the end
+(`recsys sweep configs/experiments/phase1_summary.yaml --split test`). Latency is
+single-threaded brute force on a laptop.
+
+| pipeline | features | recall@10 | recall@100 | ndcg@10 | r_precision | coverage@100 | diversity@10 | popularity@10 | p95 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| popularity | n/a | 0.0008 | 0.0066 | 0.0013 | 0.0014 | 0.0012 | 0.648 | 97.2 | 1.1 |
+| genre_popularity | n/a | 0.0219 | 0.1676 | 0.0403 | 0.0364 | 0.1187 | 0.629 | 71.3 | 1.3 |
+| content_knn | v0 | 0.0020 | 0.0169 | 0.0035 | 0.0034 | 0.2387 | 0.133 | 36.8 | 1.8 |
+| hybrid (content_knn + genre_popularity, RRF) | v0 | 0.0154 | 0.1109 | 0.0313 | 0.0246 | 0.2146 | 0.480 | 55.8 | 3.2 |
+| genre_content | v0 | 0.0354 | 0.2277 | 0.0659 | 0.0574 | 0.2437 | 0.302 | 64.7 | 4.2 |
+| **genre_content** | **engineered** | **0.0400** | **0.2558** | **0.0743** | **0.0634** | 0.2862 | 0.387 | 63.6 | 4.3 |
+
+`genre_content` scores tracks in the seed genres by genre affinity, popularity, and a kernel
+density over the seeds in a learned feature space (`candidates/genre_content.py`). It beats
+`genre_popularity` by 53% on recall@100 and 84% on NDCG@10, while recommending less popular
+tracks and covering more of the catalog. The val numbers agree (recall@100 0.253 vs. 0.171), so
+tuning on val did not overfit.
+
+### What moved the needle (val)
+
+Each row adds one change to the row above. The three "with ..." rows are alternatives on top of
+the feature fixes. Sweeps are in `configs/experiments/`.
+
+| step | recall@100 | ndcg@10 |
+|---|---:|---:|
+| `genre_popularity` (the v0 bar) | 0.1714 | 0.0375 |
+| `genre_content` with v0 features, default settings | 0.2130 | 0.0576 |
+| tuned kernel width (0.5 × median seed distance) | 0.2283 | 0.0634 |
+| EDA feature fixes: impute `tempo == 0`, rank-transform long tails, instrumental flag | 0.2192 | 0.0606 |
+| ... with catalog whitening | 0.2126 | 0.0585 |
+| ... with a metric learned by RCA (within-playlist whitening) | 0.2248 | 0.0612 |
+| ... **with per-feature weights learned by KISSME (playlist vs. genre)** | **0.2526** | **0.0662** |
+
+- **Searching for sound only inside the seed genres is the biggest win.** The EDA showed audio
+  features can't find the genre (13.5% of audio neighbors share one) but can order tracks
+  within it. That alone beats `genre_popularity` by 33% once the kernel width is tuned.
+- **The hand-built EDA fixes were neutral.** Imputing tempo touches 157 tracks. The rank
+  transforms and the flag spread out features that don't predict playlist membership, which
+  adds noise under plain Euclidean distance. They are kept because they are correct data
+  handling and may matter on real playlists, and the learned metric gives them zero weight
+  here anyway.
+- **A learned metric helps only with the right negatives.** Unsupervised whitening hurts. RCA
+  treats any feature that is consistent within playlists as relevant, but most features are
+  already consistent within a genre. KISSME (Köstinger et al., 2012) contrasts same-playlist
+  pairs with same-genre pairs, the hard negatives a genre-constrained retriever faces. That is
+  +11% recall@100 (+12% on test). The per-feature version beats the full-matrix one (0.2454),
+  and the feature fixes make no difference under it (0.2526–0.2528).
+- **The learned weights are interpretable:** valence 1.00, energy 0.90, danceability 0.87,
+  acousticness 0.84, loudness 0.39, liveness 0.23, tempo 0.22, and 0 for speechiness,
+  instrumentalness, and the flag. **Caveat:** the top four are exactly the benchmark's mood
+  features. The metric recovered the sampling recipe from training playlists alone, which shows
+  the method finds the signal, not that it would lift real-world results by 11%. In the same
+  way, the best popularity exponent sits around 1.0, the benchmark's `popularity_bias` (the
+  optimum is flat from 0.75 to 1.25).
+- **Kernel density vs. centroid** fixes two-genre playlists: recall@100 rises from 0.138 to
+  0.158 (+15%), while single-genre playlists dip from 0.356 to 0.352. It costs latency (p95 1.4
+  to 4.4 ms) and some diversity (0.42 to 0.38).
+- **Global content kNN can't be rescued** by features or aggregation (recall@100 0.010–0.018
+  across every variant):
+  its problem is genre, not the metric. KISSME makes it slightly worse, because it is learned
+  for genre-constrained retrieval.
+- **Accuracy vs. diversity:** narrower kernels are more accurate but less diverse.
+  diversity@10 goes from 0.38 at the chosen width to 0.46 at twice the width, for 5% less
+  recall@100.
+
+### v0 baselines (val)
+
+The Phase 0 baselines with v0 features, for reference. Phase 0 matched hits by track ID
+(`genre_popularity` scored 0.157 that way, the figure quoted in the EDA notebook). These numbers
+are re-measured with song-level matching.
 
 | pipeline | recall@10 | recall@100 | ndcg@10 | r_precision | coverage@100 | diversity@10 | popularity@10 | p95 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| popularity | 0.0009 | 0.0050 | 0.0014 | 0.0014 | 0.0011 | 0.648 | 97.2 | 1.2 |
-| genre_popularity | **0.0184** | **0.1573** | **0.0312** | **0.0319** | 0.1169 | 0.628 | 72.4 | 1.2 |
-| content_knn | 0.0014 | 0.0131 | 0.0026 | 0.0024 | 0.2425 | 0.127 | 35.8 | 2.6 |
-| hybrid (content_knn + genre_popularity, RRF) | 0.0123 | 0.0962 | 0.0234 | 0.0194 | 0.2165 | 0.475 | 55.9 | 3.6 |
+| popularity | 0.0010 | 0.0058 | 0.0015 | 0.0016 | 0.0011 | 0.648 | 97.2 | 1.1 |
+| genre_popularity | **0.0217** | **0.1714** | **0.0375** | **0.0363** | 0.1165 | 0.630 | 72.3 | 1.1 |
+| content_knn | 0.0015 | 0.0142 | 0.0028 | 0.0026 | 0.2364 | 0.133 | 37.0 | 1.8 |
+| hybrid (content_knn + genre_popularity, RRF) | 0.0148 | 0.1093 | 0.0278 | 0.0229 | 0.2112 | 0.483 | 56.8 | 3.0 |
 
 What the baselines show:
 
@@ -142,9 +219,9 @@ What the baselines show:
 - **Audio features alone don't identify genre.** Content kNN over the full catalog finds
   tracks that *sound* alike but come from unrelated genres. Daft Punk seeds return Rammstein,
   for example. Its centroid also falls apart on two-genre playlists: recall@100 is 0.005 there,
-  against 0.022 on single-genre playlists.
+  against 0.024 on single-genre playlists.
 - **Naive fusion hurts.** Unweighted RRF with a weak retriever scores below the strong
-  retriever on its own (0.096 vs. 0.157). Combining signals well needs learned weights, which
+  retriever on its own (0.109 vs. 0.171). Combining signals well needs learned weights, which
   is the motivation for learning-to-rank in Phase 3.
 - **The beyond-accuracy metrics show what each method gives up.** Popularity gives everyone the
   same 100 hits (0.1% coverage). Content kNN covers the most of the catalog, but its lists are
@@ -154,14 +231,17 @@ What the baselines show:
 
 ```
 configs/default.yaml   data paths, features, benchmark settings, named pipelines
+configs/experiments/   sweeps: feature ablation, tuning, Phase 1 summary
 src/spotify_recsys/
   data/                download.py (kagglehub), preprocess.py (raw CSV -> tracks.parquet)
   catalog.py           tracks + feature matrix + genre matrix, addressed by integer index
-  features.py          audio feature encoding (feature engineering goes here)
-  candidates/          retrieval stage: CandidateGenerator, popularity, genre, content kNN
+  features.py          feature engineering: imputation, transforms, flags, learned metrics
+  candidates/          retrieval stage: popularity, genre popularity, content kNN (centroid
+                       or KDE), genre_content (the Phase 1 heuristic)
   ranking/             scoring stage: Ranker, reciprocal rank fusion
-  pipeline.py          generators -> ranker -> top-K; builds pipelines from config
+  pipeline.py          generators -> ranker -> top-K; builds pipelines and catalogs from config
   evaluation/          playlists.py (benchmark), metrics.py, evaluate.py (runner, tables)
+  experiments.py       config sweeps (`recsys sweep`)
   cli.py               the `recsys` command
 tests/                 unit + end-to-end tests on a synthetic catalog
 notebooks/             01_eda.ipynb (exploratory analysis); later analysis notebooks
@@ -170,4 +250,5 @@ docs/ROADMAP.md        phased plan
 
 **Adding a model:** subclass `CandidateGenerator` (implement `score_all`, or override
 `generate` for an ANN index) or `Ranker` (implement `score`). Register it in `pipeline.py`,
-add a named pipeline to `configs/default.yaml`, and run `recsys evaluate`.
+add a named pipeline to `configs/default.yaml`, and run `recsys evaluate`. To compare
+settings, write an experiment file in `configs/experiments/` and run `recsys sweep`.

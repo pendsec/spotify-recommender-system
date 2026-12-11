@@ -13,8 +13,8 @@ from spotify_recsys.evaluation.evaluate import (
     headline_metrics,
     save_result,
 )
-from spotify_recsys.evaluation.playlists import PlaylistSampler
-from spotify_recsys.pipeline import build_pipeline
+from spotify_recsys.evaluation.playlists import EvalPlaylist, PlaylistSampler
+from spotify_recsys.pipeline import Recommendation, build_pipeline
 
 KS = [5, 10]
 
@@ -40,6 +40,25 @@ def test_evaluate_pipeline(results):
     assert knn.summary["recall@10"] > pop.summary["recall@10"]
 
 
+class FixedPipeline:
+    """Stub that always recommends the same tracks."""
+
+    def __init__(self, catalog, track_ids):
+        self.catalog = catalog
+        self.track_ids = track_ids
+
+    def recommend(self, seed_ids, k):
+        return [Recommendation(t, 1.0, ("stub",)) for t in self.track_ids[:k]]
+
+
+def test_another_release_of_a_held_out_song_is_a_hit(catalog):
+    playlist = EvalPlaylist("p", "single_genre", ("rock",), ("rock-02",), ("rock-01", "rock-03"))
+    stub = FixedPipeline(catalog, ["rock-01-single", "jazz-02"])
+    result = evaluate_pipeline("stub", stub, [playlist], [1, 2], "val")
+    assert result.summary["recall@1"] == 0.5
+    assert result.summary["precision@2"] == 0.5
+
+
 def test_comparison_table_and_save(tmp_path, results):
     table = comparison_table(list(results.values()), headline_metrics(KS))
     assert len(table.splitlines()) == 2 + len(results)
@@ -54,10 +73,19 @@ def test_cli_end_to_end(tmp_path, raw):
 
     config = yaml.safe_load((ROOT / "configs" / "default.yaml").read_text())
     config["data"] = {"raw_dir": str(raw_dir), "processed_dir": str(tmp_path / "processed")}
-    config["playlists"].update(min_size=6, max_size=12, splits={"val": 10})
+    config["playlists"].update(min_size=6, max_size=12, splits={"train": 10, "val": 10})
     config["evaluation"].update(ks=KS, output_dir=str(tmp_path / "eval"))
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump(config))
+    experiment = {
+        "name": "smoke",
+        "base": str(config_path),
+        "pipelines": ["genre_content"],
+        "variants": {"plain": {}, "rca": {"features.projection": "rca"}},
+        "output_dir": str(tmp_path / "sweeps"),
+    }
+    experiment_path = tmp_path / "experiment.yaml"
+    experiment_path.write_text(yaml.safe_dump(experiment))
 
     runner = CliRunner()
     commands = [
@@ -72,3 +100,9 @@ def test_cli_end_to_end(tmp_path, raw):
         assert result.exit_code == 0, f"{args}: {result.output}"
         if args == ["evaluate"]:
             assert all(f"| {name} |" in result.stdout for name in config["pipelines"])
+
+    result = runner.invoke(app, ["sweep", str(experiment_path)])
+    assert result.exit_code == 0, result.output
+    assert "| plain | genre_content |" in result.stdout
+    assert "| rca | genre_content |" in result.stdout
+    assert list((tmp_path / "sweeps").glob("*_smoke/results.csv"))

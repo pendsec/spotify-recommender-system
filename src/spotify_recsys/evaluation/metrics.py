@@ -1,46 +1,47 @@
 """Offline recommendation metrics.
 
 Accuracy metrics take a ranked list of recommended IDs and the set of relevant (held-out) IDs,
-with binary relevance. Beyond-accuracy metrics (coverage, diversity) catch models that score
-well by recommending the same few safe tracks to everyone.
+with binary relevance. IDs can be any hashable (the evaluator passes song IDs).
+Beyond-accuracy metrics (coverage, diversity) catch models that score well by recommending the
+same few safe tracks to everyone.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Hashable, Iterable, Sequence
 
 import numpy as np
 
 
-def _hits(recommended: Sequence[str], relevant: set[str]) -> int:
+def _hits(recommended: Sequence[Hashable], relevant: set[Hashable]) -> int:
     return sum(1 for r in recommended if r in relevant)
 
 
-def precision_at_k(recommended: Sequence[str], relevant: set[str], k: int) -> float:
+def precision_at_k(recommended: Sequence[Hashable], relevant: set[Hashable], k: int) -> float:
     return _hits(recommended[:k], relevant) / k
 
 
-def recall_at_k(recommended: Sequence[str], relevant: set[str], k: int) -> float:
+def recall_at_k(recommended: Sequence[Hashable], relevant: set[Hashable], k: int) -> float:
     return _hits(recommended[:k], relevant) / len(relevant) if relevant else 0.0
 
 
-def hit_rate_at_k(recommended: Sequence[str], relevant: set[str], k: int) -> float:
+def hit_rate_at_k(recommended: Sequence[Hashable], relevant: set[Hashable], k: int) -> float:
     return float(_hits(recommended[:k], relevant) > 0)
 
 
-def ndcg_at_k(recommended: Sequence[str], relevant: set[str], k: int) -> float:
+def ndcg_at_k(recommended: Sequence[Hashable], relevant: set[Hashable], k: int) -> float:
     dcg = sum(1.0 / np.log2(i + 2) for i, r in enumerate(recommended[:k]) if r in relevant)
     ideal = sum(1.0 / np.log2(i + 2) for i in range(min(len(relevant), k)))
     return float(dcg / ideal) if ideal > 0 else 0.0
 
 
-def r_precision(recommended: Sequence[str], relevant: set[str]) -> float:
+def r_precision(recommended: Sequence[Hashable], relevant: set[Hashable]) -> float:
     """Precision at R = |relevant|. One of the RecSys Challenge 2018 playlist metrics."""
     r = len(relevant)
     return _hits(recommended[:r], relevant) / r if r else 0.0
 
 
-def reciprocal_rank(recommended: Sequence[str], relevant: set[str]) -> float:
+def reciprocal_rank(recommended: Sequence[Hashable], relevant: set[Hashable]) -> float:
     for i, r in enumerate(recommended):
         if r in relevant:
             return 1.0 / (i + 1)

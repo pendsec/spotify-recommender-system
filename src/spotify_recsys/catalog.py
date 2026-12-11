@@ -10,7 +10,8 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
-from spotify_recsys.features import AudioFeatureEncoder
+from spotify_recsys.config import FeatureConfig
+from spotify_recsys.features import FeatureEncoder
 
 
 class Catalog:
@@ -18,13 +19,25 @@ class Catalog:
 
     Components use integer indices internally. `track_id` strings appear only at the API
     boundary (`to_indices` / `track_ids`).
+
+    `features` is the engineered space that models use. `reference_features` is a fixed space
+    (z-scored audio columns) for metrics such as list diversity, so they stay comparable across
+    feature-engineering variants. It defaults to `features`.
     """
 
-    def __init__(self, tracks: pd.DataFrame, features: np.ndarray):
+    def __init__(
+        self,
+        tracks: pd.DataFrame,
+        features: np.ndarray,
+        reference_features: np.ndarray | None = None,
+        encoder: FeatureEncoder | None = None,
+    ):
         if len(tracks) != len(features):
             raise ValueError("tracks and features must have the same length")
         self.tracks = tracks.reset_index(drop=True)
         self.features = features
+        self.reference_features = features if reference_features is None else reference_features
+        self.encoder = encoder
         self.track_ids: np.ndarray = self.tracks["track_id"].to_numpy()
         self._id_index = pd.Index(self.track_ids)
         if not self._id_index.is_unique:
@@ -34,13 +47,31 @@ class Catalog:
         self.genre_names, self.genre_matrix = _genre_matrix(self.tracks["genres"])
 
     @classmethod
-    def from_tracks(cls, tracks: pd.DataFrame, feature_columns: Sequence[str]) -> Catalog:
-        encoder = AudioFeatureEncoder(feature_columns).fit(tracks)
-        return cls(tracks, encoder.transform(tracks))
+    def from_tracks(
+        cls,
+        tracks: pd.DataFrame,
+        features: FeatureConfig | Sequence[str],
+        groups: Sequence[np.ndarray] | None = None,
+    ) -> Catalog:
+        """Encode features. `features` is a FeatureConfig or, for plain z-scoring, column names.
+
+        `groups` (row positions of training playlists) are needed by learned projections.
+        """
+        if not isinstance(features, FeatureConfig):
+            features = FeatureConfig(audio_columns=list(features))
+        encoder = FeatureEncoder(features).fit(tracks, groups)
+        plain = FeatureEncoder(FeatureConfig(audio_columns=features.audio_columns))
+        reference = plain.fit(tracks).transform(tracks)
+        return cls(tracks, encoder.transform(tracks), reference, encoder)
 
     @classmethod
-    def load(cls, path: Path, feature_columns: Sequence[str]) -> Catalog:
-        return cls.from_tracks(pd.read_parquet(path), feature_columns)
+    def load(
+        cls,
+        path: Path,
+        features: FeatureConfig | Sequence[str],
+        groups: Sequence[np.ndarray] | None = None,
+    ) -> Catalog:
+        return cls.from_tracks(pd.read_parquet(path), features, groups)
 
     def __len__(self) -> int:
         return len(self.tracks)
@@ -56,6 +87,11 @@ class Catalog:
     def exclusion_mask(self, seed_idx: np.ndarray) -> np.ndarray:
         """True for tracks that must not be recommended: the seeds and re-releases of them."""
         return np.isin(self.song_codes, self.song_codes[seed_idx])
+
+    def genre_affinity(self, seed_idx: np.ndarray) -> np.ndarray:
+        """Per track: summed share of seeds in each of its genres (0 = no genre in common)."""
+        seed_share = np.asarray(self.genre_matrix[seed_idx].mean(axis=0)).ravel()
+        return self.genre_matrix @ seed_share
 
     def genre_members(self, genre: str) -> np.ndarray:
         csc, col = self._genre_csc, self._genre_col[genre]

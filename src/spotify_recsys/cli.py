@@ -19,9 +19,19 @@ DEFAULT_CONFIG = Path("configs/default.yaml")
 
 
 def _load_catalog(cfg: Config) -> Catalog:
+    """Catalog with features encoded as configured (learned ones need the train playlists)."""
+    from spotify_recsys.pipeline import load_catalog
+
+    _require_tracks(cfg)
+    try:
+        return load_catalog(cfg)
+    except FileNotFoundError as e:
+        raise typer.BadParameter(str(e)) from None
+
+
+def _require_tracks(cfg: Config) -> None:
     if not cfg.data.tracks_path.exists():
         raise typer.BadParameter(f"{cfg.data.tracks_path} not found; run `recsys preprocess`")
-    return Catalog.load(cfg.data.tracks_path, cfg.features.audio_columns)
 
 
 @app.command()
@@ -51,7 +61,11 @@ def make_playlists(config: ConfigOption = DEFAULT_CONFIG) -> None:
     from spotify_recsys.evaluation.playlists import PlaylistSampler, save_playlists
 
     cfg = load_config(config)
-    sampler = PlaylistSampler(_load_catalog(cfg), cfg.playlists)
+    _require_tracks(cfg)
+    # The sampler uses genres, popularity, and raw mood columns, never the model features, so
+    # a plain catalog is enough (and learned features would need these playlists to exist).
+    catalog = Catalog.load(cfg.data.tracks_path, cfg.features.audio_columns)
+    sampler = PlaylistSampler(catalog, cfg.playlists)
     for split, n in cfg.playlists.splits.items():
         path = cfg.data.playlists_path(split)
         save_playlists(sampler.sample(n, split), path)
@@ -114,9 +128,34 @@ def evaluate(
 
 
 @app.command()
+def sweep(
+    experiment: Annotated[Path, typer.Argument(help="Experiment YAML (configs/experiments/).")],
+    split: Annotated[str | None, typer.Option(help="Override the experiment's split.")] = None,
+    limit: Annotated[int | None, typer.Option(help="Only use the first N playlists.")] = None,
+) -> None:
+    """Evaluate pipelines under config variants and print a comparison table."""
+    from spotify_recsys.evaluation.evaluate import headline_metrics
+    from spotify_recsys.experiments import load_sweep, run_sweep, save_sweep, sweep_table
+
+    spec = load_sweep(experiment)
+    overrides = {"split": split, "limit": limit}
+    spec = spec.model_copy(update={k: v for k, v in overrides.items() if v is not None})
+    base = load_config(spec.base)
+    _require_tracks(base)
+    try:
+        runs = run_sweep(spec, progress=lambda msg: typer.echo(msg, err=True))
+    except (FileNotFoundError, ValueError) as e:
+        raise typer.BadParameter(str(e)) from None
+    table = sweep_table(runs, headline_metrics(base.evaluation.ks))
+    out = save_sweep(spec, runs, table)
+    typer.echo(table)
+    typer.echo(f"\nSaved to {out}", err=True)
+
+
+@app.command()
 def recommend(
     track_ids: Annotated[list[str], typer.Argument(help="Seed track IDs (the playlist).")],
-    pipeline: Annotated[str, typer.Option("--pipeline", "-p")] = "hybrid",
+    pipeline: Annotated[str, typer.Option("--pipeline", "-p")] = "genre_content",
     k: Annotated[int, typer.Option("--k", "-k", help="Number of recommendations.")] = 10,
     config: ConfigOption = DEFAULT_CONFIG,
 ) -> None:

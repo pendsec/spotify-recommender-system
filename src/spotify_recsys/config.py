@@ -7,7 +7,7 @@ repo root.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
@@ -30,8 +30,46 @@ class DataConfig(BaseModel):
         return self.processed_dir / f"playlists_{split}.parquet"
 
 
+Transform = Literal["log", "quantile"]
+Flag = Literal["instrumental", "no_beat", "major_mode", "explicit"]
+Projection = Literal["none", "whiten", "rca", "rca_diag", "kissme", "kissme_diag"]
+LEARNED_PROJECTIONS = ("rca", "rca_diag", "kissme", "kissme_diag")
+
+
 class FeatureConfig(BaseModel):
+    """How tracks become feature vectors for content similarity (see features.py).
+
+    The defaults reproduce v0: z-scored `audio_columns` and nothing else.
+    """
+
     audio_columns: list[str] = Field(min_length=1)
+    # Replace tempo == 0 (no beat detected) with the median tempo of the track's genre.
+    impute_tempo: bool = False
+    # Per-column transforms applied before standardization, for long-tailed features.
+    transforms: dict[str, Transform] = Field(default_factory=dict)
+    # Binary features appended after the audio columns.
+    flags: list[Flag] = Field(default_factory=list)
+    # Per-feature multipliers after standardization (audio columns or flags; default 1).
+    weights: dict[str, float] = Field(default_factory=dict)
+    # Linear map applied last. whiten: decorrelate using the catalog covariance. rca and kissme
+    # learn a metric from the playlists in `fit_split`; *_diag learns per-feature weights only.
+    projection: Projection = "none"
+    shrinkage: float = Field(default=0.1, ge=0, le=1)
+    fit_split: str = "train"
+
+    @property
+    def learned(self) -> bool:
+        return self.projection in LEARNED_PROJECTIONS
+
+    @model_validator(mode="after")
+    def _check(self) -> FeatureConfig:
+        unknown = set(self.transforms) - set(self.audio_columns)
+        unknown |= set(self.weights) - set(self.audio_columns) - set(self.flags)
+        if unknown:
+            raise ValueError(f"transforms/weights name unknown features: {sorted(unknown)}")
+        if self.impute_tempo and "tempo" not in self.audio_columns:
+            raise ValueError("impute_tempo needs 'tempo' in audio_columns")
+        return self
 
 
 class PlaylistConfig(BaseModel):
