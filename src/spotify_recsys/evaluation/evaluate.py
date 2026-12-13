@@ -16,7 +16,8 @@ from spotify_recsys.evaluation import metrics as M
 from spotify_recsys.evaluation.playlists import EvalPlaylist
 from spotify_recsys.pipeline import RecommendationPipeline
 
-ID_COLUMNS = ("playlist_id", "strategy")
+# Per-playlist descriptors, kept out of the averaged metrics.
+ID_COLUMNS = ("playlist_id", "strategy", "n_seeds", "n_holdout")
 
 
 @dataclass
@@ -62,7 +63,12 @@ def evaluate_pipeline(
         # Match at the song level: any release of a held-out song is a hit.
         rec_songs = catalog.song_codes[catalog.to_indices(recs)].tolist()
         relevant = set(catalog.song_codes[catalog.to_indices(pl.holdout_ids)].tolist())
-        row: dict[str, Any] = {"playlist_id": pl.playlist_id, "strategy": pl.strategy}
+        row: dict[str, Any] = {
+            "playlist_id": pl.playlist_id,
+            "strategy": pl.strategy,
+            "n_seeds": len(pl.seed_ids),
+            "n_holdout": len(pl.holdout_ids),
+        }
         for k in ks:
             row[f"recall@{k}"] = M.recall_at_k(rec_songs, relevant, k)
             row[f"precision@{k}"] = M.precision_at_k(rec_songs, relevant, k)

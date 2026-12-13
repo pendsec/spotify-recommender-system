@@ -64,3 +64,21 @@ def intra_list_diversity(features: np.ndarray) -> float:
     unit = features / np.maximum(np.linalg.norm(features, axis=1, keepdims=True), 1e-12)
     sims = unit @ unit.T
     return float(1.0 - sims[~np.eye(n, dtype=bool)].mean())
+
+
+def bootstrap_ci(
+    values: Sequence[float] | np.ndarray, level: float = 0.95, n_boot: int = 2000, seed: int = 0
+) -> tuple[float, float]:
+    """Percentile-bootstrap confidence interval for the mean of per-playlist values.
+
+    To compare two pipelines on the same playlists, pass the per-playlist differences: the
+    paired interval is much tighter than two separate ones.
+    """
+    x = np.asarray(values, dtype=np.float64)
+    if x.size == 0:
+        raise ValueError("need at least one value")
+    rng = np.random.default_rng(seed)
+    means = x[rng.integers(0, x.size, size=(n_boot, x.size))].mean(axis=1)
+    tail = (1 - level) / 2 * 100
+    low, high = np.percentile(means, [tail, 100 - tail])
+    return float(low), float(high)

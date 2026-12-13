@@ -49,6 +49,7 @@ make setup   # .venv + editable install with dev and notebook extras
 make data    # download from Kaggle -> clean -> sample the benchmark playlists
 make eval    # evaluate every pipeline in configs/default.yaml on the val split
 make eda     # re-execute the EDA notebook (about a minute)
+make notebooks  # re-execute every notebook, including the end-to-end pipeline walkthrough
 make test    # unit + end-to-end tests (no dataset needed)
 make lint
 ```
@@ -128,8 +129,16 @@ Hits are matched at the song level: recommending any release of a held-out song 
 recommendation lists never contain two releases of one song.
 
 Splits: `train` (5k playlists) for fitting learned models, `val` (1k) for development and
-tuning, and `test` (1k) only for milestone numbers. Each run writes `summary.json` and a
-per-playlist CSV to `artifacts/eval/`.
+tuning, and `test` (1k) only for milestone numbers. Every reported number averages over all the
+playlists in a split. Each run writes `summary.json` and a per-playlist CSV (with each
+playlist's seed and held-out counts) to `artifacts/eval/`.
+
+**How precise are 1,000 playlists?** Per-playlist recall varies a lot (standard deviation about
+0.17), but the average is tight. On val, `genre_content`'s recall@100 is 0.253 with a bootstrap
+95% interval of [0.243, 0.263]. Its lead over `genre_popularity`, resampled as paired
+per-playlist differences, is 0.081 [0.073, 0.090]. So 1,000 playlists comfortably separate the
+methods compared here, but differences under about 0.01 are noise
+(`evaluation.metrics.bootstrap_ci`).
 
 ## Results
 
@@ -232,6 +241,40 @@ tuned values and the learned metric re-fit on each variant. Recall@100 of `genre
   sit on a log-likelihood scale, so an absolute kernel width would let a weak metric have a weak
   effect (on the roadmap).
 
+### Playlist size: more context, more targets (val)
+
+Benchmark playlists have 20 to 50 tracks, half of them seeds. Within that range, bigger playlists
+give more hits but not a higher recall, because seeds and held-out tracks grow together.
+`configs/experiments/playlist_size.yaml` separates the two effects by re-sampling playlists at
+fixed sizes. Each variant is a fresh sample of 1,000 playlists, so differences under about
+0.01 recall are noise.
+
+| design | seeds + held out | `genre_popularity` recall@100 | `genre_content` recall@100 | hits in top 100 | hit rate@10 | ndcg@10 |
+|---|---|---:|---:|---:|---:|---:|
+| bigger held-out half | 10 + 5 | 0.165 | 0.238 | 1.2 | 15% | 0.030 |
+| | 10 + 20 | 0.168 | 0.243 | 4.9 | 46% | 0.074 |
+| | 10 + 80 | 0.163 | 0.239 | 19.1 | 87% | 0.275 |
+| more seeds | 5 + 20 | 0.158 | 0.236 | 4.7 | 47% | 0.076 |
+| | 20 + 20 | 0.171 | 0.263 | 5.3 | 50% | 0.084 |
+| | 40 + 20 | 0.178 | 0.278 | 5.6 | 55% | 0.095 |
+| | 80 + 20 | 0.182 | 0.274 | 5.5 | 53% | 0.096 |
+| both | 5 + 5 | 0.172 | 0.235 | 1.2 | 16% | 0.027 |
+| | 50 + 50 | 0.168 | 0.259 | 12.9 | 77% | 0.198 |
+
+The last three columns are for `genre_content`.
+
+- **A bigger held-out half gives more hits, not a better score.** From 5 to 80 held-out tracks,
+  hits in the top 100 grow 16× while recall@100 stays at 0.24. Each held-out track has about the
+  same chance of being found, however many there are.
+- **So only recall@K is comparable across playlist sizes.** Hit rate@10 and NDCG@10 grow with
+  the held-out half (NDCG@10 rises from 0.030 to 0.275), so compare them only at the same size
+  distribution. This is why recall@K is the headline metric.
+- **More seeds help, up to about 40.** With 20 held out, recall@100 rises 18% from 5 to 40
+  seeds, then flattens: more seeds give a better estimate of the playlist's mood and genres.
+- **The ranking holds at every size.** `genre_content` leads `genre_popularity` by 37–56%. The
+  lead is smallest with 5 seeds + 5 held out, where a two-genre playlist has only 2–3 seeds per
+  genre to estimate its density from.
+
 ### v0 baselines (val)
 
 The Phase 0 baselines with v0 features, for reference. Phase 0 matched hits by track ID
@@ -263,7 +306,8 @@ What the baselines show:
 
 ```
 configs/default.yaml   data paths, features, benchmark settings, named pipelines
-configs/experiments/   sweeps: feature ablation, tuning, Phase 1 summary, sensitivity
+configs/experiments/   sweeps: feature ablation, tuning, Phase 1 summary, sensitivity,
+                       playlist size
 src/spotify_recsys/
   data/                download.py (kagglehub), preprocess.py (raw CSV -> tracks.parquet)
   catalog.py           tracks + feature matrix + genre matrix, addressed by integer index
@@ -276,7 +320,8 @@ src/spotify_recsys/
   experiments.py       config sweeps (`recsys sweep`)
   cli.py               the `recsys` command
 tests/                 unit + end-to-end tests on a synthetic catalog
-notebooks/             01_eda.ipynb (exploratory analysis); later analysis notebooks
+notebooks/             01_eda.ipynb (exploratory analysis), 02_pipeline.ipynb (runs the five
+                       stages end to end: download, preprocess, benchmark, features, use)
 docs/ROADMAP.md        phased plan
 ```
 

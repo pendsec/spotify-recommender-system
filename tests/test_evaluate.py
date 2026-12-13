@@ -58,6 +58,8 @@ def test_another_release_of_a_held_out_song_is_a_hit(catalog):
     result = evaluate_pipeline("stub", stub, [playlist], [1, 2], "val")
     assert result.summary["recall@1"] == 0.5
     assert result.summary["precision@2"] == 0.5
+    assert result.per_playlist.loc[0, ["n_seeds", "n_holdout"]].tolist() == [1, 2]
+    assert "n_seeds" not in result.summary
 
 
 def test_comparison_table_and_save(tmp_path, results):

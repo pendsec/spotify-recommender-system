@@ -1,0 +1,68 @@
+# Playlist size: how do results change with more seeds (context) and more held-out tracks
+# (targets)? Each variant fixes the playlist size and re-samples the train and val playlists.
+# Three designs: grow both halves together, grow only the seeds (20 held out), and grow only
+# the held-out half (10 seeds). The learned metric is re-fit on each variant's train playlists.
+name: playlist_size
+split: val
+pipelines: [genre_popularity, genre_content]
+variants:
+  "total: 5 seeds + 5 held out":
+    playlists.min_size: 10
+    playlists.max_size: 10
+    playlists.seed_fraction: 0.5
+  "total: 10 seeds + 10 held out":
+    playlists.min_size: 20
+    playlists.max_size: 20
+    playlists.seed_fraction: 0.5
+  "total: 18 seeds + 17 held out":
+    playlists.min_size: 35
+    playlists.max_size: 35
+    playlists.seed_fraction: 0.514286
+  "total: 25 seeds + 25 held out":
+    playlists.min_size: 50
+    playlists.max_size: 50
+    playlists.seed_fraction: 0.5
+  "total: 50 seeds + 50 held out":
+    playlists.min_size: 100
+    playlists.max_size: 100
+    playlists.seed_fraction: 0.5
+  "seeds: 5 seeds + 20 held out":
+    playlists.min_size: 25
+    playlists.max_size: 25
+    playlists.seed_fraction: 0.2
+  "seeds: 10 seeds + 20 held out":
+    playlists.min_size: 30
+    playlists.max_size: 30
+    playlists.seed_fraction: 0.333333
+  "seeds: 20 seeds + 20 held out":
+    playlists.min_size: 40
+    playlists.max_size: 40
+    playlists.seed_fraction: 0.5
+  "seeds: 40 seeds + 20 held out":
+    playlists.min_size: 60
+    playlists.max_size: 60
+    playlists.seed_fraction: 0.666667
+  "seeds: 80 seeds + 20 held out":
+    playlists.min_size: 100
+    playlists.max_size: 100
+    playlists.seed_fraction: 0.8
+  "holdout: 10 seeds + 5 held out":
+    playlists.min_size: 15
+    playlists.max_size: 15
+    playlists.seed_fraction: 0.666667
+  "holdout: 10 seeds + 10 held out":
+    playlists.min_size: 20
+    playlists.max_size: 20
+    playlists.seed_fraction: 0.5
+  "holdout: 10 seeds + 20 held out":
+    playlists.min_size: 30
+    playlists.max_size: 30
+    playlists.seed_fraction: 0.333333
+  "holdout: 10 seeds + 40 held out":
+    playlists.min_size: 50
+    playlists.max_size: 50
+    playlists.seed_fraction: 0.2
+  "holdout: 10 seeds + 80 held out":
+    playlists.min_size: 90
+    playlists.max_size: 90
+    playlists.seed_fraction: 0.111111

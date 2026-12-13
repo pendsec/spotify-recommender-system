@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from spotify_recsys.evaluation.metrics import (
+    bootstrap_ci,
     catalog_coverage,
     hit_rate_at_k,
     intra_list_diversity,
@@ -47,3 +48,14 @@ def test_intra_list_diversity():
     assert intra_list_diversity(np.ones((3, 2))) == pytest.approx(0.0)
     assert intra_list_diversity(np.eye(3)) == pytest.approx(1.0)
     assert intra_list_diversity(np.ones((1, 2))) == 0.0
+
+
+def test_bootstrap_ci():
+    rng = np.random.default_rng(0)
+    values = rng.normal(0.3, 0.1, size=1000)
+    low, high = bootstrap_ci(values)
+    assert low < values.mean() < high
+    assert high - low == pytest.approx(2 * 1.96 * 0.1 / np.sqrt(1000), rel=0.15)
+    assert bootstrap_ci(np.full(50, 0.2)) == pytest.approx((0.2, 0.2))
+    with pytest.raises(ValueError):
+        bootstrap_ci([])

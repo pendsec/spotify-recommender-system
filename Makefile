@@ -2,7 +2,7 @@ PYTHON ?= python3
 VENV := .venv
 BIN := $(VENV)/bin
 
-.PHONY: setup data download preprocess playlists eval eda test lint format
+.PHONY: setup data download preprocess playlists eval eda notebooks test lint format
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -25,6 +25,9 @@ eval:
 
 eda:
 	$(BIN)/jupyter nbconvert --to notebook --execute --inplace notebooks/01_eda.ipynb
+
+notebooks:
+	$(BIN)/jupyter nbconvert --to notebook --execute --inplace notebooks/*.ipynb
 
 test:
 	$(BIN)/pytest
