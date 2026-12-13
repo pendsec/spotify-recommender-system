@@ -24,30 +24,26 @@ milestones) and a short note on what worked and what didn't.
 - [x] Feature engineering in `features.py`, every step configurable and ablated on val:
       tempo imputation, rank/log transforms for long tails, an instrumental flag, whitening,
       and learned metrics from the train playlists (RCA, KISSME). The hand-built fixes were
-      neutral on this benchmark. KISSME with same-genre negatives gave +11% recall@100 (+12%
-      on test) and learned weights that recover the benchmark's mood features. Still open:
-      key/mode encodings.
+      neutral on this benchmark. KISSME with same-genre negatives gave +12% recall@100 (+10%
+      on test) and learned weights that recover the benchmark's mood features. Key/mode
+      encodings moved to Phase 4: the synthetic benchmark carries no key or mode signal.
 - [x] `recsys sweep`: config variants and grids from `configs/experiments/`, with results
       saved per run
 - [x] Fix the centroid failure on two-genre playlists: a kernel density over the seeds. Two-genre
-      recall@100 +15%, single-genre -1%
+      recall@100 +16%, single-genre +2%
 - [x] Genre-constrained content retrieval (`genre_content`): sound similarity within the seed
       genres, plus genre-affinity and popularity terms
-- [x] **Target: beat `genre_popularity`.** Test recall@100 0.256 vs. 0.168 (+53%), NDCG@10
-      0.074 vs. 0.040. Hits are now matched at the song level, and lists never repeat a song
+- [x] **Target: beat `genre_popularity`.** Test recall@100 0.244 vs. 0.174 (+41%), NDCG@10
+      0.063 vs. 0.038 (current benchmark). Hits are now matched at the song level, and lists never repeat a song
 - [x] Sensitivity check (`configs/experiments/sensitivity.yaml`): the rankings hold wherever
       playlists are coherent in mood. With weak or no mood coherence, `genre_content`'s
       hand-tuned balance of sound and popularity stops transferring and it can trail
-      `genre_popularity` by up to 12%. KISSME mostly fails safe (zero weights when there is
-      nothing to learn).
-- [ ] Follow-up: use an absolute kernel width in KISSME space instead of the median heuristic,
-      so a weak learned metric has a weak effect
-- [ ] Deferred: merge identical genre labels before sampling (`singer-songwriter` and
-      `songwriter` are the same 1,000 tracks). No val playlist is affected, and changing the
-      sampler re-draws every playlist, so do it together with the next benchmark change.
-- [ ] Deferred, same reason: `song_key` misses version suffixes, so "Get Lucky - Radio Edit"
-      and "Get Lucky" count as different songs. Strip suffixes such as "- Radio Edit" and
-      "- Remastered 2011" during preprocessing.
+      `genre_popularity` by up to 9%. KISSME fails safe: zero weights in every setting with no
+      mood signal.
+- [x] Benchmark clean-up between phases (re-draws every playlist, so all Phase 1 numbers were
+      regenerated): the sampler treats genre labels with identical tracks (`singer-songwriter`,
+      `songwriter`) as one genre, and `song_key` strips re-issue suffixes such as
+      "- Remastered 2011" and "- Radio Edit" (253 fewer distinct songs)
 
 ## Phase 2: Candidate generation that scales
 
@@ -74,6 +70,9 @@ milestones) and a short note on what worked and what didn't.
       song's copies) with a zero-popularity flag, popularity percentile within the genre, and
       the genre's audio separability. From Phase 1: the `genre_content` score and its three
       terms, and distances in the KISSME space. The baseline to beat is `genre_content`.
+- [ ] Make the sound term's strength learnable, or use an absolute kernel width in KISSME
+      space instead of the median heuristic. The Phase 1 sensitivity check found that a weak
+      but nonzero learned metric still gets full influence.
 - [ ] Re-run the sensitivity grid with the learned ranker. The Phase 1 check showed that fixed
       combination weights don't transfer when the mix of signals changes; a ranker trained on
       each variant's train playlists should adapt
@@ -92,6 +91,8 @@ milestones) and a short note on what worked and what didn't.
       it contrastively on playlist co-occurrence; measure the lift over the frozen encoder. The
       EDA suggests the biggest gains in language and regional genres (spanish, swedish, malay,
       turkish), which are the least separable in audio space
+- [ ] Key and mode encodings (key on the circle of fifths, major/minor), which only matter once
+      relevance comes from real listening rather than the synthetic mood recipe
 - [ ] Real playlists: this dataset's `track_id`s are Spotify IDs, so they can be joined to the
       Spotify Million Playlist Dataset (gated; requires registration). Measure the overlap. If
       it is large enough, real co-occurrence replaces synthetic relevance for both training and

@@ -9,7 +9,7 @@ recommendations from natural language.
 
 **Status:** Phases 0 and 1 are done: the [exploratory analysis](notebooks/01_eda.ipynb),
 feature engineering with a learned metric, a genre-constrained content heuristic that beats the
-best baseline by 53% on recall@100 (test), and a check of how that result depends on the
+best baseline by 41% on recall@100 (test), and a check of how that result depends on the
 benchmark's assumptions.
 Next steps are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -72,11 +72,11 @@ and save it as `~/.kaggle/kaggle.json`.
 | Raw-file quirk | Handling |
 |---|---|
 | 114,000 rows but 89,740 tracks: one row per (track, genre), and 16,299 tracks appear under more than one genre | Collapse to one row per track with a `genres` list |
-| Only 81,206 distinct songs: the same recording appears under several `track_id`s (single, album, compilation) | `song_key` (normalized name + artists). Re-releases of a seed are never recommended, and benchmark playlists never contain a song twice |
+| Only 80,953 distinct songs: the same recording appears under several `track_id`s (single, album, compilation, remaster) | `song_key`: normalized name + artists, with re-issue suffixes such as "- Remastered 2011" or "- Radio Edit" stripped. Re-releases of a seed are never recommended, and benchmark playlists never contain a song twice |
 | Popularity differs across a track's duplicate rows (720 tracks) | Keep the max |
 | 1 row with no name, artist, or album | Dropped |
 | 157 tracks with `tempo == 0`, mostly white-noise sleep tracks with no detectable beat | Reported by `recsys preprocess`; imputed with the genre's median tempo for modeling (`features.impute_tempo`) |
-| Genre labels come from Spotify's genre search and overlap: `singer-songwriter` and `songwriter` are the same 1,000 tracks | Negligible for the benchmark (no val two-genre playlist uses an overlapping pair). Merging them would re-draw every playlist and break comparisons with earlier results, so it waits until the benchmark changes anyway |
+| Genre labels come from Spotify's genre search and overlap: `singer-songwriter` and `songwriter` are the same 1,000 tracks | The benchmark sampler treats genres with identical tracks as one genre, so it is neither drawn twice as often nor paired with itself |
 
 ### Exploratory analysis
 
@@ -88,7 +88,7 @@ section ends with what it means for the model. The headlines:
   is why the content kNN baseline is weak. Separability ranges from 78% (comedy) to 3%
   (spanish): genres defined by language or region are invisible to audio features.
 - **Popularity 0 mostly marks duplicate copies.** Plays go to a song's canonical release:
-  41% of tracks from re-released songs are at 0, against 5% of the rest.
+  40% of tracks from re-released songs are at 0, against 5% of the rest.
 - **Popularity is a separate signal.** It barely correlates with any audio feature
   (|ρ| ≤ 0.12). Across the catalog popular tracks are more danceable and louder, but within a
   genre the trend almost disappears. It comes from the genre mix.
@@ -134,13 +134,17 @@ playlists in a split. Each run writes `summary.json` and a per-playlist CSV (wit
 playlist's seed and held-out counts) to `artifacts/eval/`.
 
 **How precise are 1,000 playlists?** Per-playlist recall varies a lot (standard deviation about
-0.17), but the average is tight. On val, `genre_content`'s recall@100 is 0.253 with a bootstrap
-95% interval of [0.243, 0.263]. Its lead over `genre_popularity`, resampled as paired
-per-playlist differences, is 0.081 [0.073, 0.090]. So 1,000 playlists comfortably separate the
+0.17), but the average is tight. On val, `genre_content`'s recall@100 is 0.255 with a bootstrap
+95% interval of [0.244, 0.266]. Its lead over `genre_popularity`, resampled as paired
+per-playlist differences, is 0.090 [0.081, 0.099]. So 1,000 playlists comfortably separate the
 methods compared here, but differences under about 0.01 are noise
 (`evaluation.metrics.bootstrap_ci`).
 
 ## Results
+
+All numbers below come from the current benchmark. Between Phases 1 and 2 it was cleaned up:
+genre labels with identical tracks are sampled as one genre, and re-issue suffixes are stripped
+from song IDs. That re-drew every playlist, so every experiment was re-run.
 
 ### Phase 1 milestone (test)
 
@@ -150,18 +154,19 @@ single-threaded brute force on a laptop.
 
 | pipeline | features | recall@10 | recall@100 | ndcg@10 | r_precision | coverage@100 | diversity@10 | popularity@10 | p95 ms |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| popularity | n/a | 0.0008 | 0.0066 | 0.0013 | 0.0014 | 0.0012 | 0.648 | 97.2 | 1.1 |
-| genre_popularity | n/a | 0.0219 | 0.1676 | 0.0403 | 0.0364 | 0.1187 | 0.629 | 71.3 | 1.3 |
-| content_knn | v0 | 0.0020 | 0.0169 | 0.0035 | 0.0034 | 0.2387 | 0.133 | 36.8 | 1.8 |
-| hybrid (content_knn + genre_popularity, RRF) | v0 | 0.0154 | 0.1109 | 0.0313 | 0.0246 | 0.2146 | 0.480 | 55.8 | 3.2 |
-| genre_content | v0 | 0.0354 | 0.2277 | 0.0659 | 0.0574 | 0.2437 | 0.302 | 64.7 | 4.2 |
-| **genre_content** | **engineered** | **0.0400** | **0.2558** | **0.0743** | **0.0634** | 0.2862 | 0.387 | 63.6 | 4.3 |
+| popularity | n/a | 0.0008 | 0.0055 | 0.0013 | 0.0011 | 0.0012 | 0.648 | 97.2 | 1.1 |
+| genre_popularity | n/a | 0.0212 | 0.1735 | 0.0384 | 0.0378 | 0.1188 | 0.620 | 71.0 | 1.1 |
+| content_knn | v0 | 0.0020 | 0.0160 | 0.0039 | 0.0033 | 0.2418 | 0.128 | 36.6 | 1.9 |
+| hybrid (content_knn + genre_popularity, RRF) | v0 | 0.0151 | 0.1111 | 0.0304 | 0.0239 | 0.2171 | 0.467 | 55.8 | 3.0 |
+| genre_content | v0 | 0.0332 | 0.2226 | 0.0620 | 0.0542 | 0.2422 | 0.286 | 64.5 | 4.2 |
+| **genre_content** | **engineered** | **0.0335** | **0.2443** | **0.0629** | **0.0579** | 0.2861 | 0.374 | 63.4 | 4.8 |
 
 `genre_content` scores tracks in the seed genres by genre affinity, popularity, and a kernel
-density over the seeds in a learned feature space (`candidates/genre_content.py`). It beats
-`genre_popularity` by 53% on recall@100 and 84% on NDCG@10, while recommending less popular
-tracks and covering more of the catalog. The val numbers agree (recall@100 0.253 vs. 0.171), so
-tuning on val did not overfit.
+density over the seeds in a learned feature space (`candidates/genre_content.py`). On test it
+beats `genre_popularity` by 41% on recall@100 and 64% on NDCG@10, while recommending less
+popular tracks and covering more of the catalog. On val the lead is 54% (0.255 vs. 0.165). The
+smaller test lead comes mostly from `genre_popularity` scoring higher on test (0.174 vs. 0.165).
+Both gaps are within the ±0.01 sampling noise of a 1,000-playlist split (see Evaluation).
 
 ### What moved the needle (val)
 
@@ -170,17 +175,17 @@ the feature fixes. Sweeps are in `configs/experiments/`.
 
 | step | recall@100 | ndcg@10 |
 |---|---:|---:|
-| `genre_popularity` (the v0 bar) | 0.1714 | 0.0375 |
-| `genre_content` with v0 features, default settings | 0.2130 | 0.0576 |
-| tuned kernel width (0.5 × median seed distance) | 0.2283 | 0.0634 |
-| EDA feature fixes: impute `tempo == 0`, rank-transform long tails, instrumental flag | 0.2192 | 0.0606 |
-| ... with catalog whitening | 0.2126 | 0.0585 |
-| ... with a metric learned by RCA (within-playlist whitening) | 0.2248 | 0.0612 |
-| ... **with per-feature weights learned by KISSME (playlist vs. genre)** | **0.2526** | **0.0662** |
+| `genre_popularity` (the v0 bar) | 0.1654 | 0.0410 |
+| `genre_content` with v0 features, default settings | 0.2140 | 0.0602 |
+| tuned kernel width (0.5 × median seed distance) | 0.2288 | 0.0636 |
+| EDA feature fixes: impute `tempo == 0`, rank-transform long tails, instrumental flag | 0.2221 | 0.0605 |
+| ... with catalog whitening | 0.2140 | 0.0581 |
+| ... with a metric learned by RCA (within-playlist whitening) | 0.2242 | 0.0616 |
+| ... **with per-feature weights learned by KISSME (playlist vs. genre)** | **0.2553** | **0.0686** |
 
 - **Searching for sound only inside the seed genres is the biggest win.** The EDA showed audio
   features can't find the genre (13.5% of audio neighbors share one) but can order tracks
-  within it. That alone beats `genre_popularity` by 33% once the kernel width is tuned.
+  within it. That alone beats `genre_popularity` by 38% once the kernel width is tuned.
 - **The hand-built EDA fixes were neutral.** Imputing tempo touches 157 tracks. The rank
   transforms and the flag spread out features that don't predict playlist membership, which
   adds noise under plain Euclidean distance. They are kept because they are correct data
@@ -190,56 +195,56 @@ the feature fixes. Sweeps are in `configs/experiments/`.
   treats any feature that is consistent within playlists as relevant, but most features are
   already consistent within a genre. KISSME (Köstinger et al., 2012) contrasts same-playlist
   pairs with same-genre pairs, the hard negatives a genre-constrained retriever faces. That is
-  +11% recall@100 (+12% on test). The per-feature version beats the full-matrix one (0.2454),
-  and the feature fixes make no difference under it (0.2526–0.2528).
-- **The learned weights are interpretable:** valence 1.00, energy 0.90, danceability 0.87,
-  acousticness 0.84, loudness 0.39, liveness 0.23, tempo 0.22, and 0 for speechiness,
+  +12% recall@100 (+10% on test). The per-feature version beats the full-matrix one (0.2446),
+  and the feature fixes make no difference under it (0.2542–0.2553).
+- **The learned weights are interpretable:** valence 1.00, energy 0.89, acousticness 0.89,
+  danceability 0.82, liveness 0.21, tempo 0.21, and 0 for loudness, speechiness,
   instrumentalness, and the flag. **Caveat:** the top four are exactly the benchmark's mood
-  features. The metric recovered the sampling recipe from training playlists alone, which shows
-  the method finds the signal, not that it would lift real-world results by 11%. In the same
+  features. The metric recovered the sampling recipe from training playlists alone. That shows
+  the method finds the signal, not that it would lift real-world results by 12%. In the same
   way, the best popularity exponent sits around 1.0, the benchmark's `popularity_bias` (the
   optimum is flat from 0.75 to 1.25).
-- **Kernel density vs. centroid** fixes two-genre playlists: recall@100 rises from 0.138 to
-  0.158 (+15%), while single-genre playlists dip from 0.356 to 0.352. It costs latency (p95 1.4
-  to 4.4 ms) and some diversity (0.42 to 0.38).
-- **Global content kNN can't be rescued** by features or aggregation (recall@100 0.010–0.018
-  across every variant):
-  its problem is genre, not the metric. KISSME makes it slightly worse, because it is learned
-  for genre-constrained retrieval.
+- **Kernel density vs. centroid:** two-genre playlists gain the most, with recall@100 rising from
+  0.133 to 0.155 (+16%). Single-genre playlists gain slightly too (0.348 to 0.356). It costs
+  latency (p95 1.5 to 4.2 ms) and some diversity (0.41 to 0.38).
+- **Global content kNN can't be rescued** by features or aggregation (recall@100 0.011–0.019
+  across every variant). Its problem is genre, not the metric. KISSME makes it slightly worse,
+  because it is learned for genre-constrained retrieval.
 - **Accuracy vs. diversity:** narrower kernels are more accurate but less diverse.
-  diversity@10 goes from 0.38 at the chosen width to 0.46 at twice the width, for 5% less
+  diversity@10 goes from 0.38 at the chosen width to 0.46 at twice the width, for 6% less
   recall@100.
 
 ### Sensitivity: how much do these results depend on the benchmark? (val)
 
 The benchmark builds playlists from genre, popularity, and mood, so the results above depend on
 how strong each signal is. `configs/experiments/sensitivity.yaml` re-samples the train and val
-playlists under other settings and re-runs the methods, with pipeline settings fixed at their
-tuned values and the learned metric re-fit on each variant. Recall@100 of `genre_content`
+playlists under other settings and re-runs the methods. Pipeline settings stay fixed at their
+tuned values, and the learned metric is re-fit on each variant. Recall@100 of `genre_content`
 (engineered) relative to `genre_popularity`:
 
 | popularity_bias \ mood_bandwidth | 0.5 (tight moods) | 1.0 (default) | 2.0 (loose) | none |
 |---|---:|---:|---:|---:|
-| 0 (popularity plays no part) | +238% | +72% | +3% | 0% |
-| 0.5 | +214% | +62% | 0% | 0% |
-| 1.0 (default) | +189% | **+47%** | −5% | 0% |
-| 2.0 | +140% | +37% | −9% | −12% |
+| 0 (popularity plays no part) | +230% | +74% | +3% | 0% |
+| 0.5 | +204% | +66% | 0% | 0% |
+| 1.0 (default) | +173% | **+54%** | −2% | 0% |
+| 2.0 | +140% | +37% | −9% | 0% |
 
 - **Where playlists are coherent in mood (bandwidth ≤ 1), every conclusion holds** at every
   popularity setting: `genre_content` > `genre_popularity` > global `content_knn` (last
-  everywhere), and the learned metric beats v0 features by 9–36%.
-- **Where mood coherence is weak or absent, the advantage disappears**, and with a strong
-  popularity bias `genre_content` loses by up to 12%. The balance between its sound and
-  popularity terms was tuned on the default benchmark and does not transfer. This is the main
-  argument for learning the combination instead (Phase 3).
-- **The learned metric mostly fails safe.** With no mood signal, KISSME gives every feature zero
-  weight in 3 of 4 settings, and `genre_content` then matches `genre_popularity` exactly. With
-  v0 features the sound term is pure noise there and costs 6–15%.
-- **One weakness:** at `popularity_bias` 2 with no mood signal, KISSME learned a small spurious
-  weight on liveness. The kernel width is relative to the seeds' spread, which erases the
-  metric's overall scale, so that near-zero metric still got full influence. KISSME distances
-  sit on a log-likelihood scale, so an absolute kernel width would let a weak metric have a weak
-  effect (on the roadmap).
+  everywhere), and the learned metric beats v0 features by 8–35%.
+- **Where mood coherence is weak, the advantage disappears**, and with a strong popularity bias
+  `genre_content` loses by up to 9%. The balance between its sound and popularity terms was
+  tuned on the default benchmark and does not transfer. This is the main argument for learning
+  the combination instead (Phase 3).
+- **The learned metric fails safe when there is nothing to learn.** With no mood signal, KISSME
+  gives every feature zero weight in all four settings, and `genre_content` then matches
+  `genre_popularity` exactly. With v0 features the sound term is pure noise there and costs
+  5–14%.
+- **One weakness:** with weak mood coherence (bandwidth 2.0), the learned metric does 4–7% worse
+  than v0 features. It picks up the weak signal, but the kernel width is relative to the seeds'
+  spread, which erases the metric's overall scale, so a weak signal still gets full influence.
+  KISSME distances sit on a log-likelihood scale, so an absolute kernel width would let a weak
+  metric have a weak effect (on the Phase 3 roadmap).
 
 ### Playlist size: more context, more targets (val)
 
@@ -251,42 +256,43 @@ fixed sizes. Each variant is a fresh sample of 1,000 playlists, so differences u
 
 | design | seeds + held out | `genre_popularity` recall@100 | `genre_content` recall@100 | hits in top 100 | hit rate@10 | ndcg@10 |
 |---|---|---:|---:|---:|---:|---:|
-| bigger held-out half | 10 + 5 | 0.165 | 0.238 | 1.2 | 15% | 0.030 |
-| | 10 + 20 | 0.168 | 0.243 | 4.9 | 46% | 0.074 |
-| | 10 + 80 | 0.163 | 0.239 | 19.1 | 87% | 0.275 |
-| more seeds | 5 + 20 | 0.158 | 0.236 | 4.7 | 47% | 0.076 |
-| | 20 + 20 | 0.171 | 0.263 | 5.3 | 50% | 0.084 |
-| | 40 + 20 | 0.178 | 0.278 | 5.6 | 55% | 0.095 |
-| | 80 + 20 | 0.182 | 0.274 | 5.5 | 53% | 0.096 |
-| both | 5 + 5 | 0.172 | 0.235 | 1.2 | 16% | 0.027 |
-| | 50 + 50 | 0.168 | 0.259 | 12.9 | 77% | 0.198 |
+| bigger held-out half | 10 + 5 | 0.175 | 0.252 | 1.3 | 17% | 0.030 |
+| | 10 + 20 | 0.159 | 0.240 | 4.8 | 46% | 0.074 |
+| | 10 + 80 | 0.159 | 0.235 | 18.8 | 87% | 0.270 |
+| more seeds | 5 + 20 | 0.164 | 0.234 | 4.7 | 47% | 0.075 |
+| | 20 + 20 | 0.169 | 0.255 | 5.1 | 51% | 0.084 |
+| | 40 + 20 | 0.180 | 0.272 | 5.4 | 54% | 0.095 |
+| | 80 + 20 | 0.182 | 0.285 | 5.7 | 53% | 0.097 |
+| both | 5 + 5 | 0.160 | 0.214 | 1.1 | 15% | 0.027 |
+| | 50 + 50 | 0.172 | 0.263 | 13.2 | 78% | 0.203 |
 
 The last three columns are for `genre_content`.
 
 - **A bigger held-out half gives more hits, not a better score.** From 5 to 80 held-out tracks,
-  hits in the top 100 grow 16× while recall@100 stays at 0.24. Each held-out track has about the
-  same chance of being found, however many there are.
+  hits in the top 100 grow 15× while recall@100 stays around 0.24. Each held-out track has about
+  the same chance of being found, however many there are.
 - **So only recall@K is comparable across playlist sizes.** Hit rate@10 and NDCG@10 grow with
-  the held-out half (NDCG@10 rises from 0.030 to 0.275), so compare them only at the same size
+  the held-out half (NDCG@10 rises from 0.030 to 0.270), so compare them only at the same size
   distribution. This is why recall@K is the headline metric.
-- **More seeds help, up to about 40.** With 20 held out, recall@100 rises 18% from 5 to 40
-  seeds, then flattens: more seeds give a better estimate of the playlist's mood and genres.
-- **The ranking holds at every size.** `genre_content` leads `genre_popularity` by 37–56%. The
+- **More seeds help.** With 20 held out, recall@100 rises from 0.234 with 5 seeds to 0.272 with
+  40 and 0.285 with 80 (+22%): more seeds give a better estimate of the playlist's mood and
+  genres. `genre_popularity` gains less (+11%).
+- **The ranking holds at every size.** `genre_content` leads `genre_popularity` by 34–57%. The
   lead is smallest with 5 seeds + 5 held out, where a two-genre playlist has only 2–3 seeds per
   genre to estimate its density from.
 
 ### v0 baselines (val)
 
-The Phase 0 baselines with v0 features, for reference. Phase 0 matched hits by track ID
-(`genre_popularity` scored 0.157 that way, the figure quoted in the EDA notebook). These numbers
-are re-measured with song-level matching.
+The Phase 0 baselines with v0 features, for reference. Phase 0 matched hits by track ID on the
+original benchmark (`genre_popularity` scored 0.157 that way, the figure quoted in the EDA
+notebook). These numbers are re-measured on the current benchmark with song-level matching.
 
 | pipeline | recall@10 | recall@100 | ndcg@10 | r_precision | coverage@100 | diversity@10 | popularity@10 | p95 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| popularity | 0.0010 | 0.0058 | 0.0015 | 0.0016 | 0.0011 | 0.648 | 97.2 | 1.1 |
-| genre_popularity | **0.0217** | **0.1714** | **0.0375** | **0.0363** | 0.1165 | 0.630 | 72.3 | 1.1 |
-| content_knn | 0.0015 | 0.0142 | 0.0028 | 0.0026 | 0.2364 | 0.133 | 37.0 | 1.8 |
-| hybrid (content_knn + genre_popularity, RRF) | 0.0148 | 0.1093 | 0.0278 | 0.0229 | 0.2112 | 0.483 | 56.8 | 3.0 |
+| popularity | 0.0008 | 0.0045 | 0.0014 | 0.0013 | 0.0012 | 0.648 | 97.2 | 1.1 |
+| genre_popularity | **0.0227** | **0.1654** | **0.0410** | **0.0365** | 0.1167 | 0.628 | 71.7 | 1.2 |
+| content_knn | 0.0025 | 0.0167 | 0.0043 | 0.0037 | 0.2393 | 0.127 | 36.5 | 1.9 |
+| hybrid (content_knn + genre_popularity, RRF) | 0.0151 | 0.1097 | 0.0305 | 0.0264 | 0.2138 | 0.471 | 55.7 | 3.1 |
 
 What the baselines show:
 
@@ -294,9 +300,9 @@ What the baselines show:
 - **Audio features alone don't identify genre.** Content kNN over the full catalog finds
   tracks that *sound* alike but come from unrelated genres. Daft Punk seeds return Rammstein,
   for example. Its centroid also falls apart on two-genre playlists: recall@100 is 0.005 there,
-  against 0.024 on single-genre playlists.
+  against 0.029 on single-genre playlists.
 - **Naive fusion hurts.** Unweighted RRF with a weak retriever scores below the strong
-  retriever on its own (0.109 vs. 0.171). Combining signals well needs learned weights, which
+  retriever on its own (0.110 vs. 0.165). Combining signals well needs learned weights, which
   is the motivation for learning-to-rank in Phase 3.
 - **The beyond-accuracy metrics show what each method gives up.** Popularity gives everyone the
   same 100 hits (0.1% coverage). Content kNN covers the most of the catalog, but its lists are

@@ -57,11 +57,19 @@ class PlaylistSampler:
     def __init__(self, catalog: Catalog, config: PlaylistConfig):
         self.catalog = catalog
         self.config = config
-        self.eligible_genres = [
-            str(g)
-            for g in catalog.genre_names
-            if len(np.unique(catalog.song_codes[catalog.genre_members(g)])) >= config.max_size
-        ]
+        # Genre labels with exactly the same tracks (singer-songwriter and songwriter) are one
+        # genre under two names. Keep the first, so it isn't drawn twice as often or paired with
+        # itself in a two-genre playlist.
+        self.eligible_genres: list[str] = []
+        seen: set[bytes] = set()
+        for g in catalog.genre_names:
+            members = catalog.genre_members(g)
+            if len(np.unique(catalog.song_codes[members])) < config.max_size:
+                continue
+            signature = np.sort(members).tobytes()
+            if signature not in seen:
+                seen.add(signature)
+                self.eligible_genres.append(str(g))
         self.strategies: dict[str, Strategy] = {
             "single_genre": self._single_genre,
             "multi_genre": self._multi_genre,

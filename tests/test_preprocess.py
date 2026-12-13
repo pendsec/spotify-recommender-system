@@ -3,7 +3,7 @@ import pytest
 from conftest import AUDIO
 
 from spotify_recsys.catalog import Catalog
-from spotify_recsys.data.preprocess import load_raw, run_preprocess
+from spotify_recsys.data.preprocess import clean_tracks, load_raw, run_preprocess
 
 
 def test_one_row_per_track(raw, tracks):
@@ -22,6 +22,24 @@ def test_rereleases_share_song_key(tracks):
     keys = tracks.set_index("track_id")["song_key"]
     assert keys["rock-01"] == keys["rock-01-single"]
     assert keys["rock-01"] != keys["rock-02"]
+
+
+@pytest.mark.parametrize(
+    "suffix", ["Remastered 2011", "2011 Remaster", "Remastered", "Radio Edit", "Single Version"]
+)
+def test_reissue_suffixes_share_song_key_but_other_versions_do_not(raw, suffix):
+    original = raw[raw["track_id"] == "rock-03"]
+    extra = pd.concat(
+        [
+            original.assign(track_id="reissue", track_name=f"Rock Song 3 - {suffix}"),
+            original.assign(track_id="remix", track_name="Rock Song 3 - Club Remix"),
+            original.assign(track_id="live", track_name="Rock Song 3 - Live"),
+        ]
+    )
+    keys = clean_tracks(pd.concat([raw, extra])).set_index("track_id")["song_key"]
+    assert keys["reissue"] == keys["rock-03"]
+    assert keys["remix"] != keys["rock-03"]
+    assert keys["live"] != keys["rock-03"]
 
 
 def test_artists_split(tracks):

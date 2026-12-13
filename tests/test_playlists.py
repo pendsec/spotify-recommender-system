@@ -1,5 +1,7 @@
 import pytest
+from conftest import AUDIO
 
+from spotify_recsys.catalog import Catalog
 from spotify_recsys.config import PlaylistConfig
 from spotify_recsys.evaluation.playlists import PlaylistSampler, load_playlists, save_playlists
 
@@ -24,6 +26,15 @@ def test_playlist_invariants(catalog, playlist_config):
         assert len(set(catalog.song_codes[idx])) == size  # no song appears twice
         for i in idx:
             assert set(catalog.tracks["genres"][i]) & set(p.genres)
+
+
+def test_identical_genres_are_sampled_as_one(tracks, playlist_config):
+    # "jazz-alias" labels exactly the jazz tracks, like singer-songwriter and songwriter.
+    aliased = tracks.assign(
+        genres=tracks["genres"].map(lambda gs: [*gs, "jazz-alias"] if "jazz" in gs else list(gs))
+    )
+    sampler = PlaylistSampler(Catalog.from_tracks(aliased, AUDIO), playlist_config)
+    assert sampler.eligible_genres == ["jazz", "rock", "techno"]
 
 
 def test_unknown_strategy_rejected(catalog):

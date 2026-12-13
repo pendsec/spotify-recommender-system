@@ -5,15 +5,28 @@ Quirks of the raw file that this handles:
   labels. We collapse to one row per track with a `genres` list. Audio features are identical
   across the repeats; popularity occasionally differs (snapshot timing), so we keep the max.
 - The same recording often exists under several `track_id`s (single vs. album vs. compilation
-  release). `song_key` groups those so a recommender never returns a re-release of a seed.
+  release). `song_key` groups those so a recommender never returns a re-release of a seed. It
+  is the normalized name and artists, with re-issue suffixes such as "- Remastered 2011" or
+  "- Radio Edit" stripped. Remixes, live, and acoustic versions are different recordings and
+  keep their own key.
 - A few rows are missing the track/artist/album name and are dropped.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pandas as pd
+
+# Spotify-style suffixes (after " - ") that mark the same recording re-issued. Applied to the
+# lowercased, whitespace-normalized track name.
+REISSUE_SUFFIX = re.compile(
+    r"\s+-\s+(?:"
+    r"(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?"
+    r"|radio edit|single version|album version|mono|stereo|bonus track"
+    r")$"
+)
 
 RAW_COLUMNS = [
     "track_id",
@@ -57,7 +70,8 @@ def clean_tracks(raw: pd.DataFrame) -> pd.DataFrame:
     tracks = tracks.reset_index()
 
     tracks["artist_list"] = tracks["artists"].str.split(";").map(lambda xs: [a.strip() for a in xs])
-    tracks["song_key"] = _normalize(tracks["track_name"]) + " - " + _normalize(tracks["artists"])
+    song_name = _normalize(tracks["track_name"]).str.replace(REISSUE_SUFFIX, "", regex=True)
+    tracks["song_key"] = song_name + " - " + _normalize(tracks["artists"])
     return tracks
 
 
