@@ -44,7 +44,7 @@ class Catalog:
             raise ValueError("track_id must be unique; run preprocessing first")
         self.song_codes: np.ndarray = pd.factorize(self.tracks["song_key"])[0]
         self.popularity: np.ndarray = self.tracks["popularity"].to_numpy(dtype=np.float64)
-        self.genre_names, self.genre_matrix = _genre_matrix(self.tracks["genres"])
+        self.genre_names, self.genre_matrix = _membership_matrix(self.tracks["genres"])
 
     @classmethod
     def from_tracks(
@@ -93,6 +93,19 @@ class Catalog:
         seed_share = np.asarray(self.genre_matrix[seed_idx].mean(axis=0)).ravel()
         return self.genre_matrix @ seed_share
 
+    @cached_property
+    def _artists(self) -> tuple[np.ndarray, sparse.csr_matrix]:
+        return _membership_matrix(self.tracks["artist_list"])
+
+    @property
+    def artist_names(self) -> np.ndarray:
+        return self._artists[0]
+
+    @property
+    def artist_matrix(self) -> sparse.csr_matrix:
+        """Binary (n_tracks, n_artists) matrix over every credited artist. Built on first use."""
+        return self._artists[1]
+
     def genre_members(self, genre: str) -> np.ndarray:
         csc, col = self._genre_csc, self._genre_col[genre]
         return csc.indices[csc.indptr[col] : csc.indptr[col + 1]]
@@ -106,11 +119,12 @@ class Catalog:
         return {g: i for i, g in enumerate(self.genre_names)}
 
 
-def _genre_matrix(genres: pd.Series) -> tuple[np.ndarray, sparse.csr_matrix]:
-    """Binary (n_tracks, n_genres) membership matrix from a column of genre lists."""
-    exploded = genres.explode()
+def _membership_matrix(lists: pd.Series) -> tuple[np.ndarray, sparse.csr_matrix]:
+    """Binary (n_tracks, n_labels) matrix from a column of label lists (genres, artists)."""
+    exploded = lists.explode()
     codes, names = pd.factorize(exploded, sort=True)
     rows = exploded.index.to_numpy()
     data = np.ones(len(codes), dtype=np.float64)
-    matrix = sparse.csr_matrix((data, (rows, codes)), shape=(len(genres), len(names)))
+    matrix = sparse.csr_matrix((data, (rows, codes)), shape=(len(lists), len(names)))
+    matrix.data[:] = 1.0  # a label listed twice on one track still counts once
     return np.asarray(names, dtype=object), matrix

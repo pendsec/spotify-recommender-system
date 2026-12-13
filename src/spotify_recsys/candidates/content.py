@@ -6,10 +6,10 @@ from typing import Literal
 
 import numpy as np
 from scipy.spatial.distance import pdist
-from scipy.special import logsumexp
 
-from spotify_recsys.candidates.base import CandidateGenerator
+from spotify_recsys.candidates.base import Candidate, CandidateGenerator, top_k_indices
 from spotify_recsys.catalog import Catalog
+from spotify_recsys.index import IndexKind, VectorIndex
 
 Aggregate = Literal["centroid", "kde"]
 AGGREGATES = ("centroid", "kde")
@@ -22,6 +22,11 @@ class ContentKNNGenerator(CandidateGenerator):
     mixes two styles has its centroid between them, close to neither. aggregate="kde" scores by
     a Gaussian kernel density over the seeds instead (a soft per-seed kNN), so a track close to
     any group of seeds scores well. See `kernel_log_density` for the bandwidth.
+
+    index="exact" scores every track (brute force). index="hnsw" retrieves a shortlist from a
+    FAISS HNSW index, the nearest `neighbors_per_seed` tracks of each seed (kde) or of the
+    centroid, and scores only that shortlist exactly. It is approximate in two ways: HNSW can
+    miss true neighbours, and a track outside every shortlist is never scored.
     """
 
     name = "content_knn"
@@ -31,22 +36,62 @@ class ContentKNNGenerator(CandidateGenerator):
         metric: Literal["cosine", "euclidean"] = "euclidean",
         aggregate: Aggregate = "centroid",
         bandwidth: float = 1.0,
+        index: IndexKind = "exact",
+        neighbors_per_seed: int = 100,
+        ef_search: int = 64,
+        hnsw_m: int = 32,
     ):
         if metric not in ("cosine", "euclidean"):
             raise ValueError(f"metric must be 'cosine' or 'euclidean', got {metric!r}")
         check_aggregate(aggregate)
         if aggregate == "kde" and metric != "euclidean":
             raise ValueError("aggregate='kde' uses Euclidean distance; set metric='euclidean'")
+        if index != "exact" and metric != "euclidean":
+            raise ValueError("index='hnsw' searches by Euclidean distance; set metric='euclidean'")
         self.metric = metric
         self.aggregate = aggregate
         self.bandwidth = bandwidth
+        self.index = index
+        self.neighbors_per_seed = neighbors_per_seed
+        self.ef_search = ef_search
+        self.hnsw_m = hnsw_m
 
     def fit(self, catalog: Catalog) -> ContentKNNGenerator:
         super().fit(catalog)
         self._x = catalog.features.astype(np.float64)
         self._sq_norms = np.einsum("ij,ij->i", self._x, self._x)
         self._unit = self._x / np.maximum(np.sqrt(self._sq_norms), 1e-12)[:, None]
+        if self.index != "exact":
+            self._index = VectorIndex(self.index, m=self.hnsw_m, ef_search=self.ef_search)
+            self._index.build(self._x)
         return self
+
+    def generate(self, seed_idx: np.ndarray, k: int, exclude: np.ndarray) -> list[Candidate]:
+        if self.index == "exact":
+            return super().generate(seed_idx, k, exclude)
+        seeds = self._x[seed_idx]
+        if self.aggregate == "kde":
+            queries, per_query = seeds, self.neighbors_per_seed
+        else:
+            queries, per_query = seeds.mean(axis=0, keepdims=True), k
+        # Over-fetch by the number of excluded tracks, which may sit among the nearest.
+        _, ids = self._index.search(queries, per_query + int(exclude.sum()))
+        shortlist = np.unique(ids[ids >= 0])
+        shortlist = shortlist[~exclude[shortlist]]
+        scores = self._score(shortlist, seeds)
+        top = top_k_indices(scores, k)
+        return [
+            Candidate(idx=int(shortlist[i]), score=float(scores[i]), rank=r, source=self.name)
+            for r, i in enumerate(top)
+        ]
+
+    def _score(self, tracks: np.ndarray, seeds: np.ndarray) -> np.ndarray:
+        """Exact scores for a subset of tracks, as `score_all` would give them."""
+        if self.aggregate == "kde":
+            return kernel_log_density(
+                self._x[tracks], self._sq_norms[tracks], seeds, self.bandwidth
+            )
+        return 2.0 * (self._x[tracks] @ seeds.mean(axis=0)) - self._sq_norms[tracks]
 
     def score_all(self, seed_idx: np.ndarray) -> np.ndarray:
         seeds = self._x[seed_idx]
@@ -81,7 +126,17 @@ def kernel_log_density(
     """
     h = seed_bandwidth(seeds, bandwidth)
     sq_dist = x_sq_norms[:, None] + np.einsum("ij,ij->i", seeds, seeds)[None, :] - 2 * x @ seeds.T
-    return logsumexp(-np.maximum(sq_dist, 0.0) / (2 * h * h), axis=1)
+    return logsumexp_rows(-np.maximum(sq_dist, 0.0) / (2 * h * h))
+
+
+def logsumexp_rows(a: np.ndarray) -> np.ndarray:
+    """log(sum(exp(a), axis=1)) for finite input, computed stably.
+
+    Plain NumPy: scipy.special.logsumexp gives the same result, but its array-API dispatch made it
+    most of the per-playlist cost of kernel scoring.
+    """
+    peak = a.max(axis=1)
+    return np.log(np.exp(a - peak[:, None]).sum(axis=1)) + peak
 
 
 def centroid_log_kernel(

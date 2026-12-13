@@ -1,5 +1,6 @@
 import json
 
+import pandas as pd
 import pytest
 import yaml
 from conftest import ROOT
@@ -14,7 +15,7 @@ from spotify_recsys.evaluation.evaluate import (
     save_result,
 )
 from spotify_recsys.evaluation.playlists import EvalPlaylist, PlaylistSampler, load_playlists
-from spotify_recsys.experiments import _Benchmarks
+from spotify_recsys.experiments import _Benchmarks, load_sweep, run_sweep, sweep_frame
 from spotify_recsys.pipeline import Recommendation, build_pipeline
 
 KS = [5, 10]
@@ -97,6 +98,7 @@ def test_cli_end_to_end(tmp_path, raw):
         ["make-playlists"],
         ["evaluate"],
         ["recommend", "jazz-02", "jazz-03", "-k", "3"],
+        ["candidates", "-p", "genre_content", "-p", "same_artist", "--n", "5", "--n", "10"],
         ["search", "techno"],
     ]
     for args in commands:
@@ -110,6 +112,12 @@ def test_cli_end_to_end(tmp_path, raw):
     for label in ("plain mood_bandwidth=1.0", "rca mood_bandwidth=None"):
         assert f"| {label} | genre_content |" in result.stdout
     assert list((tmp_path / "sweeps").glob("*_smoke/results.csv"))
+
+    # Parallel sweeps give the same results as sequential ones (latency aside).
+    spec = load_sweep(experiment_path)
+    sequential, parallel = (sweep_frame(run_sweep(spec, jobs=j)) for j in (1, 2))
+    timing = [c for c in sequential.columns if "latency" in c]
+    pd.testing.assert_frame_equal(sequential.drop(columns=timing), parallel.drop(columns=timing))
 
     # Re-sampling with the base settings reproduces the playlists on disk exactly.
     base = load_config(config_path)

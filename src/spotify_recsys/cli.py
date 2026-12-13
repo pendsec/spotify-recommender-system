@@ -134,10 +134,105 @@ def evaluate(
 
 
 @app.command()
+def candidates(
+    pipeline: Annotated[
+        list[str],
+        typer.Option("--pipeline", "-p", help="Pipeline whose generators to include (repeatable)."),
+    ],
+    n: Annotated[
+        list[int] | None, typer.Option("--n", help="Candidate budgets (repeatable).")
+    ] = None,
+    split: Annotated[str | None, typer.Option(help="Playlist split. Default: from config.")] = None,
+    limit: Annotated[int | None, typer.Option(help="Only use the first N playlists.")] = None,
+    config: ConfigOption = DEFAULT_CONFIG,
+) -> None:
+    """Measure candidate-pool recall per generator and for their union (the ranker's ceiling)."""
+    from datetime import datetime
+
+    from spotify_recsys.evaluation.candidates import evaluate_candidates
+    from spotify_recsys.evaluation.playlists import load_playlists
+    from spotify_recsys.pipeline import build_pipeline, check_no_leakage
+
+    cfg = load_config(config)
+    split = split or cfg.evaluation.split
+    unknown = sorted(set(pipeline) - set(cfg.pipelines))
+    if unknown:
+        raise typer.BadParameter(f"Unknown pipeline(s) {unknown}; have {sorted(cfg.pipelines)}")
+    try:
+        check_no_leakage(cfg, split)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from None
+    playlists_path = cfg.data.playlists_path(split)
+    if not playlists_path.exists():
+        raise typer.BadParameter(f"{playlists_path} not found; run `recsys make-playlists`")
+    catalog = _load_catalog(cfg)
+
+    generators = []
+    for name in pipeline:
+        built = build_pipeline(cfg.pipelines[name], catalog).generators
+        for i, generator in enumerate(built):
+            generators.append(
+                (name if len(built) == 1 else f"{name}/{i}:{generator.name}", generator)
+            )
+    playlists = load_playlists(playlists_path)[:limit]
+    report = evaluate_candidates(generators, catalog, playlists, n or [100, 500, 1000, 2000], split)
+
+    out = (
+        cfg.evaluation.output_dir.parent / "candidates" / f"{datetime.now():%Y%m%d-%H%M%S}_{split}"
+    )
+    out.mkdir(parents=True, exist_ok=True)
+    report.summary().to_csv(out / "summary.csv")
+    report.per_playlist.to_csv(out / "per_playlist.csv", index=False)
+    typer.echo(report.table())
+    typer.echo(f"\n{len(playlists):,} {split} playlists; saved to {out}", err=True)
+
+
+@app.command("index-bench")
+def index_bench(
+    k: Annotated[list[int] | None, typer.Option("--k", "-k", help="Neighbours per query.")] = None,
+    ef: Annotated[
+        list[int] | None, typer.Option("--ef", help="HNSW ef_search values (repeatable).")
+    ] = None,
+    split: Annotated[
+        str | None, typer.Option(help="Playlists whose seeds are the queries.")
+    ] = None,
+    limit: Annotated[int, typer.Option(help="Use the seeds of the first N playlists.")] = 300,
+    config: ConfigOption = DEFAULT_CONFIG,
+) -> None:
+    """Benchmark exact vs. HNSW nearest-neighbour search on the catalog's feature vectors."""
+    import numpy as np
+
+    from spotify_recsys.evaluation.evaluate import format_metric, markdown_table
+    from spotify_recsys.evaluation.playlists import load_playlists
+    from spotify_recsys.index import benchmark_index
+
+    cfg = load_config(config)
+    split = split or cfg.evaluation.split
+    catalog = _load_catalog(cfg)
+    playlists = load_playlists(cfg.data.playlists_path(split))[:limit]
+    seeds = np.concatenate([catalog.to_indices(p.seed_ids) for p in playlists])
+    queries = catalog.features[seeds]
+    table = benchmark_index(catalog.features, queries, k or [10, 100], ef or [16, 32, 64, 128, 256])
+    typer.echo(
+        f"{len(catalog):,} vectors x {catalog.features.shape[1]} dims, {len(queries):,} queries"
+    )
+    rows = [[label, *(format_metric(v) for v in table.loc[label])] for label in table.index]
+    typer.echo(markdown_table(["index", *table.columns], rows))
+
+
+@app.command()
 def sweep(
     experiment: Annotated[Path, typer.Argument(help="Experiment YAML (configs/experiments/).")],
     split: Annotated[str | None, typer.Option(help="Override the experiment's split.")] = None,
     limit: Annotated[int | None, typer.Option(help="Only use the first N playlists.")] = None,
+    jobs: Annotated[
+        int,
+        typer.Option(
+            "--jobs",
+            "-j",
+            help="Parallel worker processes (-1: all cores). Latency is only comparable with 1.",
+        ),
+    ] = 1,
 ) -> None:
     """Evaluate pipelines under config variants and print a comparison table."""
     from spotify_recsys.evaluation.evaluate import headline_metrics
@@ -149,7 +244,7 @@ def sweep(
     base = load_config(spec.base)
     _require_tracks(base)
     try:
-        runs = run_sweep(spec, progress=lambda msg: typer.echo(msg, err=True))
+        runs = run_sweep(spec, progress=lambda msg: typer.echo(msg, err=True), jobs=jobs)
     except (FileNotFoundError, ValueError) as e:
         raise typer.BadParameter(str(e)) from None
     table = sweep_table(runs, headline_metrics(base.evaluation.ks))

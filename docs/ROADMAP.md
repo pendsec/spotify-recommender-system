@@ -49,13 +49,25 @@ milestones) and a short note on what worked and what didn't.
 
 *Skills: retrieval, ANN indexes, systems trade-offs*
 
-- [ ] Candidate-stage metric: recall@N of the merged pool (the ceiling for the ranker), per
-      generator and combined
-- [ ] More generators: same artist or album (two songs by the same artist share a genre 88% of
-      the time), genre co-occurrence, embedding kNN (Phase 4)
-- [ ] ANN index (FAISS or hnswlib) behind `CandidateGenerator.generate`; measure recall vs.
-      latency against brute force
-- [ ] Vectorized batch scoring for evaluation
+- [x] Candidate-stage metric (`recsys candidates`): recall of each generator's top n at several
+      budgets, of the union, and what each generator adds. Finding: every held-out song is in a
+      seed genre, and `genre_content` puts 86% of them in its top 1,000 and 97% in its top 2,000.
+      At a fixed pool size no other source helps, so the Phase 3 pool is `genre_content`'s top N.
+- [x] Same-artist generator: precise (a quarter of held-out songs among about 360 candidates)
+      but redundant with `genre_content` here; use artist overlap as a ranking feature instead.
+      Genre co-occurrence was dropped: it can only retrieve tracks outside the seed genres,
+      where this benchmark has no held-out songs.
+- [x] Nearest-neighbour index (`index.py`, FAISS): exact and HNSW behind one interface, with
+      filtered search and an exact-scan fallback for selective filters. HNSW is about 9× faster
+      per query at 99.99%+ recall; `content_knn` with an HNSW shortlist cuts global KDE from
+      20.5 to 1.7 ms p95 per playlist with no loss of recall (`recsys index-bench`,
+      `configs/experiments/ann.yaml`)
+- [x] Faster evaluation: profiling found SciPy's `logsumexp` dominating kernel scoring; NumPy
+      halves `genre_content`'s time per playlist. Sweeps run variants in parallel
+      (`recsys sweep --jobs N`), about 3× faster on this 8-core laptop.
+- [ ] Larger catalog (the expanded dataset, next): where do brute-force scoring and
+      `genre_content`'s exact pool scan stop being enough? The filtered HNSW index is the
+      intended path for genre-constrained retrieval at that scale.
 
 ## Phase 3: Learning to rank
 

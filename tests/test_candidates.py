@@ -7,8 +7,10 @@ from spotify_recsys.candidates import (
     GenreContentGenerator,
     GenrePopularityGenerator,
     PopularityGenerator,
+    SameArtistGenerator,
 )
 from spotify_recsys.candidates.base import top_k_indices
+from spotify_recsys.candidates.content import logsumexp_rows
 from spotify_recsys.catalog import Catalog
 
 
@@ -109,3 +111,51 @@ def test_genre_content_popularity_weight_pulls_in_popular_tracks(catalog):
         return np.mean([catalog.popularity[c.idx] for c in generator.generate(seeds, 10, exclude)])
 
     assert mean_popularity(5.0) > mean_popularity(0.0)
+
+
+def test_artist_matrix(catalog):
+    matrix = catalog.artist_matrix
+    assert matrix.shape == (len(catalog), len(catalog.artist_names))
+    assert set(np.unique(matrix.data)) == {1.0}
+    row = matrix[catalog.to_indices(["jazz-02"])[0]]
+    assert sorted(catalog.artist_names[row.indices]) == ["Featured 2", "Jazz Artist 2"]
+
+
+def test_same_artist_returns_only_shared_artists_most_shared_first(catalog):
+    # Seed artists: Jazz Artist 2 (on both seeds), Featured 2, and Featured 1.
+    seeds = catalog.to_indices(["jazz-02", "jazz-07"])
+    seed_artists = {a for i in seeds for a in catalog.tracks["artist_list"][i]}
+    generator = SameArtistGenerator().fit(catalog)
+    candidates = generator.generate(seeds, 1000, catalog.exclusion_mask(seeds))
+    shared = [len(seed_artists & set(catalog.tracks["artist_list"][c.idx])) for c in candidates]
+    assert candidates and min(shared) >= 1
+    assert len(candidates) < len(catalog) - len(seeds)  # tracks sharing no artist are excluded
+    scores = [c.score for c in candidates]
+    assert scores == sorted(scores, reverse=True)
+    # Tracks crediting two seed artists (e.g. jazz-17: Jazz Artist 2 and Featured 2) come first.
+    assert shared[0] == max(shared) == 2
+
+
+def test_logsumexp_rows_matches_scipy():
+    from scipy.special import logsumexp
+
+    a = np.random.default_rng(0).normal(scale=50.0, size=(200, 17))
+    np.testing.assert_allclose(logsumexp_rows(a), logsumexp(a, axis=1), rtol=1e-12)
+
+
+@pytest.mark.parametrize("aggregate", ["centroid", "kde"])
+def test_content_knn_hnsw_matches_exact_on_a_small_catalog(catalog, aggregate):
+    seeds = seed_indices(catalog, "jazz")
+    exclude = catalog.exclusion_mask(seeds)
+    exact = ContentKNNGenerator(aggregate=aggregate).fit(catalog).generate(seeds, 10, exclude)
+    approx = ContentKNNGenerator(aggregate=aggregate, index="hnsw").fit(catalog)
+    candidates = approx.generate(seeds, 10, exclude)
+    # On ~120 tracks the shortlist covers the catalog and HNSW is exact: same tracks, same scores.
+    assert [c.idx for c in candidates] == [c.idx for c in exact]
+    assert [c.score for c in candidates] == pytest.approx([c.score for c in exact])
+    assert not {c.idx for c in candidates} & set(np.flatnonzero(exclude).tolist())
+
+
+def test_content_knn_hnsw_needs_euclidean():
+    with pytest.raises(ValueError, match="Euclidean"):
+        ContentKNNGenerator(metric="cosine", index="hnsw")

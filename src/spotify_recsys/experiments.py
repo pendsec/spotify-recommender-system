@@ -92,40 +92,83 @@ def expand(spec: SweepSpec) -> Iterator[tuple[str, Config]]:
             yield label or name, Config.model_validate(config)
 
 
-def run_sweep(spec: SweepSpec, progress: Callable[[str], None] | None = None) -> list[SweepRun]:
-    benchmarks = _Benchmarks(load_config(spec.base))
-    catalogs: dict[str, Catalog] = {}
-    runs = []
-    for label, config in expand(spec):
+def run_sweep(
+    spec: SweepSpec, progress: Callable[[str], None] | None = None, jobs: int = 1
+) -> list[SweepRun]:
+    """Evaluate every (variant x grid point) x pipeline, in run order.
+
+    With `jobs` > 1 the points run in parallel worker processes (-1 = one per core). Results
+    are identical except latency, which is then measured under load: use jobs=1 for latency.
+    """
+    points = list(expand(spec))
+    for _, config in points:  # fail fast, before any work starts
         unknown = sorted(set(spec.pipelines) - set(config.pipelines))
         if unknown:
             raise ValueError(f"Unknown pipeline(s) {unknown}; have {sorted(config.pipelines)}")
         check_no_leakage(config, spec.split)
 
+    if jobs == 1:
+        context = _Context(load_config(spec.base))
+        outputs: Iterator[list[SweepRun]] = (context.run(spec, *point) for point in points)
+    else:
+        from joblib import Parallel, delayed
+
+        parallel = Parallel(n_jobs=jobs, return_as="generator")
+        outputs = parallel(delayed(_run_in_worker)(spec, *point) for point in points)
+
+    runs = []
+    for point_runs in outputs:
+        runs += point_runs
+        if progress:
+            for run in point_runs:
+                metric = f"recall@{max(run.result.ks)}"
+                progress(
+                    f"{run.variant} / {run.pipeline}: {metric} {run.result.summary[metric]:.4f}"
+                )
+    return runs
+
+
+class _Context:
+    """Catalogs and playlists cached across the points one process evaluates."""
+
+    def __init__(self, base: Config):
+        self.benchmarks = _Benchmarks(base)
+        self.catalogs: dict[str, Catalog] = {}
+
+    def run(self, spec: SweepSpec, label: str, config: Config) -> list[SweepRun]:
         key = f"{config.data.tracks_path}|{config.features.model_dump_json()}"
         fit_playlists = None
         if config.features.learned:
-            fit_playlists = benchmarks.get(config, config.features.fit_split)
+            fit_playlists = self.benchmarks.get(config, config.features.fit_split)
             key += f"|{config.playlists.model_dump_json()}"
-        if key not in catalogs:
-            catalogs[key] = load_catalog(config, fit_playlists)
-        playlists = benchmarks.get(config, spec.split)[: spec.limit]
+        if key not in self.catalogs:
+            self.catalogs[key] = load_catalog(config, fit_playlists)
+        playlists = self.benchmarks.get(config, spec.split)[: spec.limit]
 
+        runs = []
         for name in spec.pipelines:
             pipeline_spec = config.pipelines[name]
             result = evaluate_pipeline(
                 name,
-                build_pipeline(pipeline_spec, catalogs[key]),
+                build_pipeline(pipeline_spec, self.catalogs[key]),
                 playlists,
                 config.evaluation.ks,
                 spec.split,
                 spec={"variant": label, **pipeline_spec.model_dump()},
             )
             runs.append(SweepRun(label, name, result))
-            if progress:
-                metric = f"recall@{max(config.evaluation.ks)}"
-                progress(f"{label} / {name}: {metric} {result.summary[metric]:.4f}")
-    return runs
+        return runs
+
+
+_WORKER_CONTEXTS: dict[str, _Context] = {}
+
+
+def _run_in_worker(spec: SweepSpec, label: str, config: Config) -> list[SweepRun]:
+    """Worker-process entry point. Worker processes are reused, so their caches carry over."""
+    key = str(spec.base)
+    if key not in _WORKER_CONTEXTS:
+        _WORKER_CONTEXTS[key] = _Context(load_config(spec.base))
+    return _WORKER_CONTEXTS[key].run(spec, label, config)
 
 
 class _Benchmarks:

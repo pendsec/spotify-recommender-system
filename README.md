@@ -60,7 +60,9 @@ The `recsys` CLI (`.venv/bin/recsys --help`):
 recsys search "daft punk"
 recsys recommend 2Foc5Q5nqNiosCNqttzHof 2cGxRwrMyEAp8dEbuZaVv6 -k 10   # genre_content by default
 recsys evaluate -p genre_popularity -p genre_content --split val
-recsys sweep configs/experiments/feature_ablation.yaml                  # compare config variants
+recsys sweep configs/experiments/feature_ablation.yaml --jobs 4       # compare config variants
+recsys candidates -p genre_content -p same_artist                      # candidate-pool recall
+recsys index-bench                                                     # exact vs. HNSW search
 ```
 
 The download goes through `kagglehub` and worked without Kaggle credentials when this was
@@ -214,6 +216,84 @@ the feature fixes. Sweeps are in `configs/experiments/`.
   diversity@10 goes from 0.38 at the chosen width to 0.46 at twice the width, for 6% less
   recall@100.
 
+### Phase 2: candidate retrieval (val)
+
+The ranker can only reorder what retrieval returns, so the recall of the candidate pool caps the
+final recall. `recsys candidates -p genre_content -p genre_popularity -p content_knn -p
+same_artist` measures each generator's recall at several pool budgets, the recall of their
+union, and what each generator adds to that union:
+
+| generator | recall@100 | recall@500 | recall@1000 | recall@2000 | candidates | adds@2000 | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| genre_content | 0.248 | 0.672 | 0.860 | 0.973 | 1,910 | +0.008 | 5.4 |
+| genre_popularity | 0.161 | 0.556 | 0.827 | 0.976 | 1,910 | +0.013 | 1.9 |
+| content_knn | 0.011 | 0.046 | 0.085 | 0.145 | 2,000 | +0.000 | 2.7 |
+| same_artist | 0.112 | 0.244 | 0.251 | 0.251 | 363 | +0.002 | 1.2 |
+| union | 0.358 | 0.787 | 0.923 | 0.990 | 4,165 | | |
+
+- **On this benchmark, the genre restriction nearly solves retrieval.** Every held-out song is
+  in one of the seeds' genres: that pool has 100% recall. But the pool is large, with a median
+  of 4,000 songs and up to 15,000. `genre_content` ranks it well: 86% of held-out songs are in
+  its top 1,000 and 97% in its top 2,000. That sets the candidate budget for the Phase 3 ranker.
+- **Extra sources don't help at a fixed pool size.** The union beats every single generator only
+  because it is bigger. At the same size, spending the whole budget on `genre_content` wins.
+  Quotas of 25–200 for `same_artist` or `genre_popularity` lower recall at 250 candidates from
+  0.457 to 0.33–0.45 and leave recall at 1,000 flat (0.854–0.861 vs. 0.860).
+- **`same_artist` is precise but redundant here.** It finds a quarter of the held-out songs
+  among only about 360 candidates, but most of those are already near the top of
+  `genre_content`'s list. Artist overlap is better used as a ranking feature (Phase 3).
+- **Genre co-occurrence can't add anything on this benchmark by construction.** It retrieves
+  tracks outside the seeds' genres, where no held-out song is. On real playlists, artist and
+  co-occurrence sources would carry signal the genre restriction misses.
+
+### Phase 2: nearest-neighbour index and faster evaluation
+
+**Index** (`index.py`, FAISS). `recsys index-bench` compares exact search with an HNSW graph
+index on the catalog's 10-dimensional feature vectors. The queries are the seeds of 300 val
+playlists (5,318 queries), searched one at a time on a single thread:
+
+| index | recall@10 | recall@100 | p50 ms (k=100) | p95 ms (k=100) | build s | size MB |
+|---|---:|---:|---:|---:|---:|---:|
+| exact | 1.000 | 1.000 | 0.380 | 0.389 | 0 | 3.6 |
+| HNSW, ef_search 16 | 0.9995 | 0.9999 | 0.043 | 0.047 | 4.7 | 28.0 |
+| HNSW, ef_search 64 | 1.000 | 0.9999 | 0.044 | 0.048 | 4.7 | 28.0 |
+| HNSW, ef_search 256 | 1.000 | 1.000 | 0.110 | 0.121 | 4.7 | 28.0 |
+
+- **HNSW is about 9× faster per query** and finds all but 0.01% of the true neighbours. The costs
+  are a 4.7 s build and an index 8× larger than the raw vectors: at 10 dimensions, the graph's
+  links outweigh the vectors themselves.
+- **Recall is measured by distance, not track ID.** 6,289 tracks share their feature vector with
+  another track, and matching IDs counts those ties as misses (it showed a spurious plateau at
+  0.994).
+- **Filtered search** (e.g. only the seed genres) has a known failure mode in graph indexes: when
+  few vectors are allowed, the walk may never reach them. Below 10,000 allowed vectors, the index
+  scans the allowed subset exactly instead.
+
+**End to end** (`configs/experiments/ann.yaml`). With `index: hnsw`, `content_knn` asks the index
+for each seed's nearest neighbours (or the centroid's) and scores only that shortlist exactly:
+
+| `content_kde` | recall@100 | p95 ms per playlist |
+|---|---:|---:|
+| exact | 0.0138 | 20.5 |
+| HNSW, 25 neighbours per seed | 0.0167 | 1.7 |
+| HNSW, 100 neighbours per seed | 0.0143 | 3.0 |
+| HNSW, 400 neighbours per seed | 0.0137 | 9.1 |
+
+- **12× faster with no loss of recall** at 25 neighbours per seed. Larger shortlists converge to
+  the exact result (400 per seed: 0.0137 vs. 0.0138). Small ones score marginally higher because
+  they act like a sharper per-seed kNN, though the differences are within noise.
+- **`genre_content` keeps exact scoring.** Its pool is a few thousand songs, which a brute-force
+  scan handles in about 2 ms. The filtered index is ready for a larger catalog.
+
+**Faster evaluation.** Profiling showed `scipy.special.logsumexp` taking about three quarters of
+the kernel scoring time: its array-API dispatch, not the math. A NumPy version halves
+`genre_content`'s time per playlist (4.1 to 2.1 ms) and cuts exact `content_kde` from 26 to 16.5
+ms, with identical results. Sweeps also run variants in parallel worker processes
+(`recsys sweep --jobs N`), each caching catalogs and playlists across the variants it handles.
+With 8 workers, the feature ablation takes 22 s instead of 64 s, and the 32-point sensitivity
+grid 59 s instead of 188 s. Results are identical; latency columns are only comparable with
+`--jobs 1`.
+
 ### Sensitivity: how much do these results depend on the benchmark? (val)
 
 The benchmark builds playlists from genre, popularity, and mood, so the results above depend on
@@ -318,12 +398,14 @@ src/spotify_recsys/
   data/                download.py (kagglehub), preprocess.py (raw CSV -> tracks.parquet)
   catalog.py           tracks + feature matrix + genre matrix, addressed by integer index
   features.py          feature engineering: imputation, transforms, flags, learned metrics
+  index.py             nearest-neighbour indexes (FAISS exact and HNSW, filtered search)
   candidates/          retrieval stage: popularity, genre popularity, content kNN (centroid
-                       or KDE), genre_content (the Phase 1 heuristic)
+                       or KDE), genre_content (the Phase 1 heuristic), same artist
   ranking/             scoring stage: Ranker, reciprocal rank fusion
   pipeline.py          generators -> ranker -> top-K; builds pipelines and catalogs from config
-  evaluation/          playlists.py (benchmark), metrics.py, evaluate.py (runner, tables)
-  experiments.py       config sweeps (`recsys sweep`)
+  evaluation/          playlists.py (benchmark), metrics.py, evaluate.py (runner, tables),
+                       candidates.py (candidate-pool recall, `recsys candidates`)
+  experiments.py       config sweeps (`recsys sweep`, optionally in parallel)
   cli.py               the `recsys` command
 tests/                 unit + end-to-end tests on a synthetic catalog
 notebooks/             01_eda.ipynb (exploratory analysis), 02_pipeline.ipynb (runs the five

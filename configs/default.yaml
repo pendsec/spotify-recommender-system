@@ -47,7 +47,8 @@ evaluation:
   output_dir: artifacts/eval
 
 # Named pipelines: candidate generators (retrieval) feeding a ranker.
-# Generator types: popularity | genre_popularity | content_knn | genre_content. Rankers: rrf.
+# Generator types: popularity | genre_popularity | content_knn | genre_content | same_artist.
+# Rankers: rrf.
 pipelines:
   popularity:
     generators:
@@ -83,3 +84,8 @@ pipelines:
     generators:
       - type: genre_content
         params: {bandwidth: 0.5, popularity_weight: 1.0, genre_weight: 1.0, aggregate: kde}
+
+  # Phase 2: other songs by the seeds' artists (a candidate source; few candidates per playlist).
+  same_artist:
+    generators:
+      - type: same_artist

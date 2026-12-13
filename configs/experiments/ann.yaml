@@ -1,0 +1,30 @@
+# Exact vs. HNSW retrieval for global content search. With HNSW, each seed (kde) or the
+# centroid queries the index, and only that shortlist is scored exactly; neighbors_per_seed
+# sets the shortlist size per seed. Compare recall and latency against the exact variant.
+name: ann
+split: val
+pipelines: [content_knn, content_kde]
+variants:
+  exact:
+    pipelines.content_knn.generators.0.params.index: exact
+    pipelines.content_kde.generators.0.params.index: exact
+  "hnsw, 25 per seed":
+    pipelines.content_knn.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.neighbors_per_seed: 25
+  "hnsw, 50 per seed":
+    pipelines.content_knn.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.neighbors_per_seed: 50
+  "hnsw, 100 per seed":
+    pipelines.content_knn.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.neighbors_per_seed: 100
+  "hnsw, 200 per seed":
+    pipelines.content_knn.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.neighbors_per_seed: 200
+  "hnsw, 400 per seed":
+    pipelines.content_knn.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.index: hnsw
+    pipelines.content_kde.generators.0.params.neighbors_per_seed: 400

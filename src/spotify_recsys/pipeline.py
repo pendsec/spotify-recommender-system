@@ -16,6 +16,7 @@ from spotify_recsys.candidates import (
     GenreContentGenerator,
     GenrePopularityGenerator,
     PopularityGenerator,
+    SameArtistGenerator,
 )
 from spotify_recsys.catalog import Catalog
 from spotify_recsys.config import ComponentSpec, Config, PipelineSpec
@@ -29,6 +30,7 @@ GENERATORS: dict[str, type[CandidateGenerator]] = {
         GenrePopularityGenerator,
         ContentKNNGenerator,
         GenreContentGenerator,
+        SameArtistGenerator,
     )
 }
 RANKERS: dict[str, type[Ranker]] = {"rrf": ReciprocalRankFusionRanker}
