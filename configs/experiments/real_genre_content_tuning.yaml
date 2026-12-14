@@ -1,0 +1,12 @@
+# Re-tune the genre_content heuristic on the real val playlists. Its defaults were tuned on the
+# synthetic benchmark; is its gap to genre_popularity a matter of weights? Larger
+# popularity_weight and smaller genre_weight move it toward genre_popularity; a larger
+# bandwidth flattens the sound term.
+name: real_genre_content_tuning
+split: val
+benchmark: real
+pipelines: [genre_content]
+grid:
+  pipelines.genre_content.generators.0.params.popularity_weight: [1.0, 2.0, 4.0]
+  pipelines.genre_content.generators.0.params.genre_weight: [0.5, 1.0, 2.0]
+  pipelines.genre_content.generators.0.params.bandwidth: [0.5, 1.0, 2.0]

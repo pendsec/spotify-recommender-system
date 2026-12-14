@@ -4,6 +4,7 @@
 # default benchmark, and the learned metric is re-fit on each variant's train playlists.
 name: sensitivity
 split: val
+benchmark: synthetic
 pipelines: [genre_popularity, content_knn, genre_content]
 variants:
   v0 features:

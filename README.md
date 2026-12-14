@@ -1,16 +1,20 @@
 # Spotify Playlist Recommender
 
-Given the tracks already in a playlist, recommend tracks to add. The data is the
+Given the tracks already in a playlist, recommend tracks to add. The catalog is the
 [Kaggle Spotify Tracks dataset](https://www.kaggle.com/datasets/maharshipandya/-spotify-tracks-dataset)
-(about 90k tracks, 114 genres, Spotify audio features). The design is a two-stage recommender
+(about 90k tracks, 114 genres, Spotify audio features). Evaluation uses real user playlists
+from the [Spotify Playlists dataset](https://zenodo.org/records/2594557) (Pichl et al., 2015),
+matched to the catalog by name. The design is a two-stage recommender
 (candidate generation, then ranking) with an offline evaluation harness. It is built in phases,
 from simple baselines up to learned rankers, learned embeddings, and an LLM agent that steers
 recommendations from natural language.
 
-**Status:** Phases 0 and 1 are done: the [exploratory analysis](notebooks/01_eda.ipynb),
-feature engineering with a learned metric, a genre-constrained content heuristic that beats the
-best baseline by 41% on recall@100 (test), and a check of how that result depends on the
-benchmark's assumptions.
+**Status:** Phases 0 and 1 are done, and Phase 2 is done apart from a larger catalog. On the
+synthetic benchmark, a genre-constrained content heuristic beat the best baseline by 41%. Real
+playlists then showed that result doesn't transfer, so the real-playlist benchmark is now the
+yardstick and the synthetic one a controlled testbed (see [Results](#results)). On real
+playlists, other songs by the seeds' artists are the strongest baseline, and the
+[playlist analysis](notebooks/03_real_playlists.ipynb) shows co-occurrence is stronger still.
 Next steps are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Architecture
@@ -27,12 +31,15 @@ flowchart LR
         g2[genre popularity]
         g3[content kNN]
         g4[genre content<br/>Phase 1]
+        g5[same artist<br/>Phase 2]
     end
     cg -->|~500 per generator| rank[Ranking<br/>RRF, later LTR]
     rank --> out[Top-K recommendations]
     agent[LLM agent<br/>Phase 5] -.->|tools| cg
     agent -.->|tools| rank
-    bench[Synthetic playlists<br/>train / val / test] --> evalh[Offline evaluation]
+    cat --> bench[Benchmark playlists<br/>real or synthetic<br/>train / val / test]
+    real[Real playlists<br/>matched by name] --> bench
+    bench --> evalh[Offline evaluation]
     out --> evalh
 ```
 
@@ -46,9 +53,9 @@ flowchart LR
 
 ```bash
 make setup   # .venv + editable install with dev and notebook extras
-make data    # download from Kaggle -> clean -> sample the benchmark playlists
-make eval    # evaluate every pipeline in configs/default.yaml on the val split
-make eda     # re-execute the EDA notebook (about a minute)
+make data    # download the catalog (Kaggle) and playlists (Zenodo) -> clean -> build both benchmarks
+make eval    # evaluate every pipeline in configs/default.yaml on the real val split
+make eda     # re-execute the two EDA notebooks (catalog, real playlists)
 make notebooks  # re-execute every notebook, including the end-to-end pipeline walkthrough
 make test    # unit + end-to-end tests (no dataset needed)
 make lint
@@ -59,14 +66,17 @@ The `recsys` CLI (`.venv/bin/recsys --help`):
 ```bash
 recsys search "daft punk"
 recsys recommend 2Foc5Q5nqNiosCNqttzHof 2cGxRwrMyEAp8dEbuZaVv6 -k 10   # genre_content by default
-recsys evaluate -p genre_popularity -p genre_content --split val
-recsys sweep configs/experiments/feature_ablation.yaml --jobs 4       # compare config variants
+recsys evaluate -p genre_popularity -p same_artist --split val      # real playlists (default)
+recsys evaluate -p genre_content --benchmark synthetic               # the synthetic testbed
+recsys sweep configs/experiments/real_baselines.yaml --jobs 4        # compare config variants
 recsys candidates -p genre_content -p same_artist                      # candidate-pool recall
 recsys index-bench                                                     # exact vs. HNSW search
 ```
 
-The download goes through `kagglehub` and worked without Kaggle credentials when this was
-written. If Kaggle asks you to authenticate, create an API token under Kaggle → Settings → API
+The catalog download goes through `kagglehub` and worked without Kaggle credentials when this
+was written. The playlists come from Zenodo (`recsys download-playlists`, 189 MB, checksum
+verified); `recsys make-playlists --benchmark real` matches them to the catalog in under a
+minute. If Kaggle asks you to authenticate, create an API token under Kaggle → Settings → API
 and save it as `~/.kaggle/kaggle.json`.
 
 ## Data
@@ -79,6 +89,30 @@ and save it as `~/.kaggle/kaggle.json`.
 | 1 row with no name, artist, or album | Dropped |
 | 157 tracks with `tempo == 0`, mostly white-noise sleep tracks with no detectable beat | Reported by `recsys preprocess`; imputed with the genre's median tempo for modeling (`features.impute_tempo`) |
 | Genre labels come from Spotify's genre search and overlap: `singer-songwriter` and `songwriter` are the same 1,000 tracks | The benchmark sampler treats genres with identical tracks as one genre, so it is neither drawn twice as often nor paired with itself |
+
+### Real playlists
+
+The [Spotify Playlists dataset](https://zenodo.org/records/2594557) by M. Pichl, E. Zangerle,
+and G. Specht ("Towards a Context-Aware Music Recommendation Approach: What is Hidden in the
+Playlist Name?", ICDM Workshops 2015; CC BY 4.0) has 12.9M rows of (user, artist, track,
+playlist name) from 15.9k Spotify users, crawled in 2015. It has names, not Spotify IDs, so
+`data/real_playlists.py` matches songs to the catalog: normalized track name (re-issue suffixes
+stripped, as in `song_key`) plus first credited artist. Where several releases match, the most
+popular one stands in for the song.
+
+| Step | Playlists |
+|---|---:|
+| (user, playlist name) pairs in the dataset | 231,575 |
+| with at least one catalog song (9% of entries match; 23% of catalog songs appear) | 116,181 |
+| minus auto-generated lists: "Starred", "Liked from Radio", Shazam lists, in every language found | 108,705 |
+| minus album copies (Spotify names them "Artist – Album", with an en dash) | 96,062 |
+| minus fewer than 20 or more than 100 catalog songs | 9,873 |
+| minus libraries: more than 500 tracks in all | 8,739 |
+| minus copies: Jaccard overlap ≥ 0.8 with an earlier playlist, mostly one public playlist saved by several users | **8,329** |
+
+Users are split 70/15/15 by a hash of their ID, so no user's playlists span two splits: 5,861
+train, 1,221 val, and 1,247 test playlists, with a median of 30 catalog songs. About 11k of
+the 12.9M lines have unescaped quotes and can't be parsed; they are skipped.
 
 ### Exploratory analysis
 
@@ -100,26 +134,62 @@ section ends with what it means for the model. The headlines:
   (spread 0.63 vs. 0.78) and more popular (mean 45 vs. 33) than random draws from the same
   genres.
 
+[`notebooks/03_real_playlists.ipynb`](notebooks/03_real_playlists.ipynb) does the same for the
+real playlists:
+
+- **Real playlists are not built around a genre.** The most common genre covers a median of
+  30% of a real playlist's songs (synthetic: 79%), and a playlist touches 18 genre labels.
+- **They are much more popular** (mean popularity 63, against 46 for synthetic playlists) and
+  barely more coherent in mood than random songs from their genres (spread 0.71 vs. 0.75).
+- **They agree on different sounds.** KISSME fit on real train playlists weights loudness, the
+  instrumental flag, and acousticness, and gives valence and danceability zero weight. On
+  synthetic playlists it recovers the sampler's mood features.
+- **Names predict sound.** Sleep and study playlists are calm, study ones instrumental; party
+  and workout playlists are energetic; metal is the least acoustic. That is ground truth for
+  the Phase 5 agent's natural-language steering.
+- **Co-occurrence is the strongest signal.** Counting how often songs share a train playlist
+  with the seeds puts 43% of held-out songs in the top 100, against 0.27 recall@100 for the
+  best baseline (`same_artist`). On the synthetic benchmark the same count reaches 19%.
+- **Coverage is skewed to the 2015 audience:** rock genres are well represented (grunge 79% of
+  its songs), regional and mood genres barely (mandopop, malay, iranian, study, sad: 2% or
+  less). Real results speak for the catalog's rock and pop core.
+
 ## Evaluation
 
-The dataset has no playlists or users, so the benchmark is synthetic. It follows the standard
-playlist-continuation protocol: each playlist has 20 to 50 tracks, half are given to the model
-as seeds, and the score is how much of the held-out half the top-K recovers.
+Both benchmarks follow the standard playlist-continuation protocol: half of each playlist is
+given to the model as seeds, and the score is how much of the held-out half the top-K
+recovers. `data.benchmark` in the config (or `--benchmark` on the command line) picks one.
 
-**How playlists are sampled** (`evaluation/playlists.py`): choose one genre (`single_genre`) or
-two random genres (`multi_genre`, which tests playlists with two distinct styles). Pick a random
-anchor track per genre as the playlist's "mood". Then sample tracks without replacement,
-weighted by `(1 + popularity)^popularity_bias × exp(-mood_distance² / 2·bandwidth²)`.
+**Real playlists** (`real`, the default) are user playlists from the Spotify Playlists dataset,
+matched to the catalog and filtered as described under [Data](#real-playlists): 8,329
+playlists with 20 to 100 catalog songs, split by user. Relevance comes from real people, which
+is the point. Caveats:
+- The playlists are from 2015 and the catalog snapshot from about 2022, and only 23% of
+  catalog songs appear in any playlist. Results speak for the catalog's rock and pop core;
+  regional and mood genres barely appear.
+- A benchmark playlist is the part of a real playlist that is in the catalog (a median 23% of
+  it), so seeds and held-out songs are both samples of the real playlist.
+- `popularity` is the 2022 value, not the popularity when the playlist was made.
+
+**Synthetic playlists** (`synthetic`) are sampled from the catalog's genres, 20 to 50 tracks
+each. They are a controlled testbed: the strength of each signal can be dialed up and down
+(see the sensitivity check), which real data doesn't allow.
+
+**How synthetic playlists are sampled** (`evaluation/playlists.py`): choose one genre
+(`single_genre`) or two random genres (`multi_genre`, which tests playlists with two distinct
+styles). Pick a random anchor track per genre as the playlist's "mood". Then sample tracks
+without replacement, weighted by
+`(1 + popularity)^popularity_bias × exp(-mood_distance² / 2·bandwidth²)`.
 
 **Why not uniform sampling?** With uniform sampling inside a genre, the best possible model is
 "guess the genre, then pick at random". That leaves nothing for a learned model to learn. The
 first version of this benchmark worked that way, and `genre_popularity` hit exactly that
-ceiling. The current sampler builds in three signals that real playlists also have: genre,
-popularity skew, and a consistent sound. No single heuristic captures all three.
+ceiling. The sampler builds in three signals that real playlists also have: genre, popularity
+skew, and a consistent sound. No single heuristic captures all three.
 
-**Caveat:** relevance comes from this sampling process, so treat absolute numbers as a proxy.
-Comparing methods and the per-strategy breakdowns is what matters. Real playlist data is on
-the roadmap.
+**Caveat:** synthetic relevance comes from this sampling process, so a model that copies the
+recipe wins by construction. The real benchmark showed how much that matters: the Phase 1
+heuristic's 41% lead disappeared on real playlists (see [Results](#results)).
 
 | Metrics | |
 |---|---|
@@ -130,23 +200,110 @@ the roadmap.
 Hits are matched at the song level: recommending any release of a held-out song counts, and
 recommendation lists never contain two releases of one song.
 
-Splits: `train` (5k playlists) for fitting learned models, `val` (1k) for development and
-tuning, and `test` (1k) only for milestone numbers. Every reported number averages over all the
-playlists in a split. Each run writes `summary.json` and a per-playlist CSV (with each
-playlist's seed and held-out counts) to `artifacts/eval/`.
+Splits: `train` for fitting learned models (5,861 real, 5,000 synthetic playlists), `val` for
+development and tuning (1,221 real, 1,000 synthetic), and `test` (1,247 real, 1,000 synthetic)
+only for milestone numbers. Every reported number averages over all the playlists in a split.
+Each run writes `summary.json` and a per-playlist CSV (with each playlist's segment and its
+seed and held-out counts) to `artifacts/eval/`. Results are also broken down by segment: for
+synthetic playlists, how they were sampled; for real ones, `one_artist` (one artist on at least
+half the songs, about 6%), `one_genre` (one genre on at least half, 17%), or `mixed`
+(77%).
 
-**How precise are 1,000 playlists?** Per-playlist recall varies a lot (standard deviation about
-0.17), but the average is tight. On val, `genre_content`'s recall@100 is 0.255 with a bootstrap
-95% interval of [0.244, 0.266]. Its lead over `genre_popularity`, resampled as paired
-per-playlist differences, is 0.090 [0.081, 0.099]. So 1,000 playlists comfortably separate the
-methods compared here, but differences under about 0.01 are noise
-(`evaluation.metrics.bootstrap_ci`).
+**How precise are 1,200 playlists?** Per-playlist recall varies a lot (standard deviation
+0.15 to 0.27 on real playlists), but the average is tight. On real test, `same_artist`'s
+recall@100 is 0.265 with a bootstrap 95% interval of [0.251, 0.280], and its lead over
+`genre_popularity`, resampled as paired per-playlist differences, is 0.118 [0.105, 0.131].
+Paired differences between similar methods are tighter, about ±0.004. Differences under
+about 0.01 are noise (`evaluation.metrics.bootstrap_ci`).
 
 ## Results
 
-All numbers below come from the current benchmark. Between Phases 1 and 2 it was cleaned up:
-genre labels with identical tracks are sampled as one genre, and re-issue suffixes are stripped
-from song IDs. That re-drew every playlist, so every experiment was re-run.
+The real benchmark comes first: it is the yardstick from Phase 2 on. The synthetic results
+that guided Phases 1 and 2 follow, with what they did and didn't predict.
+
+### Real playlists: baselines (test)
+
+The pipelines in `configs/default.yaml` on the 1,247 real test playlists, run once after
+tuning on val (`recsys sweep configs/experiments/real_baselines.yaml --split test`). Features
+are the defaults: the Phase 1 fixes plus KISSME, now fit on the real train playlists.
+
+| pipeline | recall@10 | recall@100 | ndcg@10 | r_precision | coverage@100 | diversity@10 | popularity@10 | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| popularity | 0.0000 | 0.0104 | 0.0000 | 0.0010 | 0.0011 | 0.647 | 97.2 | 1.3 |
+| genre_popularity | 0.0309 | 0.1468 | 0.0556 | 0.0463 | 0.0685 | 0.672 | 77.9 | 1.5 |
+| content_knn | 0.0004 | 0.0067 | 0.0007 | 0.0009 | 0.1708 | 0.508 | 40.2 | 2.5 |
+| hybrid (content_knn + genre_popularity, RRF) | 0.0200 | 0.1002 | 0.0365 | 0.0289 | 0.1494 | 0.650 | 61.3 | 4.1 |
+| genre_content (Phase 1 settings) | 0.0305 | 0.1416 | 0.0595 | 0.0431 | 0.1028 | 0.453 | 75.9 | 7.1 |
+| genre_content_real (re-tuned on real val) | 0.0355 | 0.1564 | 0.0663 | 0.0511 | 0.0730 | 0.530 | 79.4 | 7.2 |
+| **same_artist** | 0.0749 | **0.2647** | 0.1306 | 0.1005 | 0.1281 | 0.683 | 67.2 | 1.7 |
+| **artist_hybrid** (same_artist + genre_content_real, RRF) | **0.0804** | **0.2653** | **0.1449** | **0.1069** | 0.1175 | 0.610 | 74.6 | 8.4 |
+
+recall@100 by segment:
+
+| pipeline | one_artist (71) | one_genre (212) | mixed (964) |
+|---|---:|---:|---:|
+| genre_popularity | 0.398 | 0.296 | 0.096 |
+| genre_content_real | 0.405 | 0.299 | 0.107 |
+| same_artist | 0.856 | 0.407 | 0.190 |
+| artist_hybrid | 0.828 | 0.455 | 0.182 |
+
+- **The Phase 1 result doesn't transfer.** `genre_content` beat `genre_popularity` by 41% on
+  synthetic test. On real test it trails by 0.005 [0.000, 0.010]. Re-tuned on real val
+  (`configs/experiments/real_genre_content_tuning.yaml`: twice the popularity weight, twice
+  the kernel width), it leads by 0.010 [0.006, 0.013], +6%, and by 19% on NDCG@10. The optimum
+  is flat (0.163–0.165 on val across 8 of 27 settings), and every one of those settings gives
+  sound less say than the Phase 1 defaults, through a wider kernel or larger popularity and
+  genre weights: on real playlists, sound adds little to genre and popularity.
+- **Other songs by the seeds' artists are the strongest baseline:** recall@100 0.265, +80%
+  over `genre_popularity` (+0.118 [0.105, 0.131]), and more than twice its NDCG@10. On single-artist
+  playlists it finds 86% of the held-out songs, but it still leads on mixed playlists (0.190
+  vs. 0.096).
+- **Fusing artist and genre retrieval with RRF helps the top of the list only.** NDCG@10 rises
+  by 0.014 [0.008, 0.020] (+11%), recall@100 doesn't move (+0.001 [−0.006, 0.007]), and
+  single-artist playlists get worse. Unweighted fusion can't tell when to trust which source;
+  that is the ranker's job (Phase 3).
+- **Audio features don't retrieve on real playlists.** Global `content_knn` and
+  `content_kde` find under 1% of held-out songs. The feature engineering doesn't matter here either:
+  `genre_content_real` scores 0.159 with v0 features, 0.159 with the hand-built fixes, and
+  0.156 with KISSME (test; all within noise). KISSME fit on real playlists picks different
+  features (loudness, the instrumental flag, acousticness) than on synthetic ones, but sound
+  is a weak signal in either case.
+- **Real playlists favour popular songs.** The genre-based methods recommend songs with a
+  mean popularity of 76 to 79, and re-tuning raised the popularity weight further.
+
+### Real playlists: candidate retrieval (val)
+
+`recsys candidates -p genre_content -p genre_popularity -p same_artist -p content_knn -p
+popularity` on the real val playlists:
+
+| generator | recall@100 | recall@500 | recall@1000 | recall@2000 | candidates | adds@2000 | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| genre_content | 0.148 | 0.331 | 0.437 | 0.554 | 1,992 | +0.016 | 6.9 |
+| genre_popularity | 0.152 | 0.347 | 0.455 | 0.570 | 1,992 | +0.026 | 1.8 |
+| same_artist | 0.255 | 0.341 | 0.343 | 0.343 | 281 | +0.044 | 1.1 |
+| content_knn | 0.006 | 0.029 | 0.053 | 0.096 | 2,000 | +0.016 | 2.5 |
+| popularity | 0.010 | 0.095 | 0.213 | 0.353 | 2,000 | +0.083 | 1.7 |
+| union | 0.361 | 0.576 | 0.680 | 0.780 | 6,080 | | |
+
+- **Retrieval is no longer solved by genre.** On the synthetic benchmark every held-out song
+  was in a seed genre and `genre_content`'s top 2,000 held 97% of them. On real playlists 81%
+  are in a seed genre, in a pool of about 8,400 songs, and the top 2,000 of either genre
+  retriever holds 55–57%. Test is within 0.02 of val throughout.
+- **Several sources are needed.** `same_artist` reaches a third of held-out songs from about
+  280 candidates, and global popularity adds 8% that no genre or artist source finds. Together
+  the five reach 78% at 2,000 candidates each.
+- **The best retriever isn't in the table yet.** In
+  [`03_real_playlists.ipynb`](notebooks/03_real_playlists.ipynb), a plain count of how often a
+  song shares a train playlist with the seeds puts 43% of held-out songs in its top 100 and
+  84% in its top 1,000, far ahead of every generator here. That is the first thing to build in
+  Phase 3.
+
+## Results on the synthetic benchmark
+
+All numbers in this section come from the synthetic benchmark (`--benchmark synthetic`; the
+experiment files pin it). Between Phases 1 and 2 it was cleaned up: genre labels with identical
+tracks are sampled as one genre, and re-issue suffixes are stripped from song IDs. That re-drew
+every playlist, so every experiment was re-run.
 
 ### Phase 1 milestone (test)
 
@@ -244,7 +401,8 @@ union, and what each generator adds to that union:
   `genre_content`'s list. Artist overlap is better used as a ranking feature (Phase 3).
 - **Genre co-occurrence can't add anything on this benchmark by construction.** It retrieves
   tracks outside the seeds' genres, where no held-out song is. On real playlists, artist and
-  co-occurrence sources would carry signal the genre restriction misses.
+  co-occurrence sources do carry signal the genre restriction misses (see the real-playlist
+  results above).
 
 ### Phase 2: nearest-neighbour index and faster evaluation
 
@@ -392,10 +550,11 @@ What the baselines show:
 
 ```
 configs/default.yaml   data paths, features, benchmark settings, named pipelines
-configs/experiments/   sweeps: feature ablation, tuning, Phase 1 summary, sensitivity,
-                       playlist size
+configs/experiments/   sweeps: real-playlist baselines and tuning; on the synthetic benchmark,
+                       feature ablation, tuning, Phase 1 summary, sensitivity, playlist size
 src/spotify_recsys/
-  data/                download.py (kagglehub), preprocess.py (raw CSV -> tracks.parquet)
+  data/                download.py (kagglehub), preprocess.py (raw CSV -> tracks.parquet),
+                       real_playlists.py (download, match to the catalog, filter, split)
   catalog.py           tracks + feature matrix + genre matrix, addressed by integer index
   features.py          feature engineering: imputation, transforms, flags, learned metrics
   index.py             nearest-neighbour indexes (FAISS exact and HNSW, filtered search)
@@ -403,13 +562,14 @@ src/spotify_recsys/
                        or KDE), genre_content (the Phase 1 heuristic), same artist
   ranking/             scoring stage: Ranker, reciprocal rank fusion
   pipeline.py          generators -> ranker -> top-K; builds pipelines and catalogs from config
-  evaluation/          playlists.py (benchmark), metrics.py, evaluate.py (runner, tables),
+  evaluation/          playlists.py (synthetic benchmark), metrics.py, evaluate.py (runner),
                        candidates.py (candidate-pool recall, `recsys candidates`)
   experiments.py       config sweeps (`recsys sweep`, optionally in parallel)
   cli.py               the `recsys` command
 tests/                 unit + end-to-end tests on a synthetic catalog
-notebooks/             01_eda.ipynb (exploratory analysis), 02_pipeline.ipynb (runs the five
-                       stages end to end: download, preprocess, benchmark, features, use)
+notebooks/             01_eda.ipynb (the catalog), 02_pipeline.ipynb (the five stages end to
+                       end, on the synthetic benchmark), 03_real_playlists.ipynb (the real
+                       playlists: matching, filters, how they differ, where held-out songs are)
 docs/ROADMAP.md        phased plan
 ```
 

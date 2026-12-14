@@ -12,22 +12,44 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
+Benchmark = Literal["synthetic", "real"]
+
 
 class DataConfig(BaseModel):
     raw_dir: Path = Path("data/raw")
     processed_dir: Path = Path("data/processed")
     raw_filename: str = "dataset.csv"
+    playlists_filename: str = "spotify_playlists.zip"
+    # The playlists that learned features are fit on and pipelines are evaluated against:
+    # sampled from the catalog (synthetic) or real user playlists matched to it (real).
+    benchmark: Benchmark = "synthetic"
 
     @property
     def raw_path(self) -> Path:
         return self.raw_dir / self.raw_filename
 
     @property
+    def raw_playlists_path(self) -> Path:
+        return self.raw_dir / self.playlists_filename
+
+    @property
     def tracks_path(self) -> Path:
         return self.processed_dir / "tracks.parquet"
 
+    @property
+    def playlist_tracks_path(self) -> Path:
+        """Every real playlist's catalog songs, before the benchmark's filters."""
+        return self.processed_dir / "real_playlist_tracks.parquet"
+
     def playlists_path(self, split: str) -> Path:
-        return self.processed_dir / f"playlists_{split}.parquet"
+        prefix = "playlists" if self.benchmark == "synthetic" else "real_playlists"
+        return self.processed_dir / f"{prefix}_{split}.parquet"
+
+    @property
+    def make_playlists_hint(self) -> str:
+        """The command that creates this benchmark's playlist files."""
+        steps = "recsys download-playlists, then " if self.benchmark == "real" else ""
+        return f"run `{steps}recsys make-playlists --benchmark {self.benchmark}`"
 
 
 Transform = Literal["log", "quantile"]
@@ -73,6 +95,8 @@ class FeatureConfig(BaseModel):
 
 
 class PlaylistConfig(BaseModel):
+    """How the synthetic benchmark samples playlists (evaluation/playlists.py)."""
+
     seed: int = 42
     min_size: int = Field(default=20, ge=2)
     max_size: int = 50
@@ -100,6 +124,36 @@ class PlaylistConfig(BaseModel):
         return self
 
 
+class RealPlaylistConfig(BaseModel):
+    """Which real playlists make the benchmark, and how they are split (data/real_playlists.py).
+
+    Sizes count songs found in the catalog; `max_tracks` counts every track in the source
+    playlist, to leave out whole-library dumps.
+    """
+
+    seed: int = 42
+    min_size: int = Field(default=20, ge=2)
+    max_size: int = 100
+    max_tracks: int | None = Field(default=500, gt=0)
+    # Playlists overlapping an earlier one this much (Jaccard, catalog songs) are copies.
+    max_overlap: float = Field(default=0.8, gt=0, le=1)
+    seed_fraction: float = Field(default=0.5, gt=0, lt=1)
+    # Share of users per split. Every playlist of a user lands in the same split.
+    splits: dict[str, float] = Field(
+        default_factory=lambda: {"train": 0.7, "val": 0.15, "test": 0.15}
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> RealPlaylistConfig:
+        if self.max_size < self.min_size:
+            raise ValueError("max_size must be >= min_size")
+        if not self.splits or any(w <= 0 for w in self.splits.values()):
+            raise ValueError("splits must map split names to positive shares")
+        if abs(sum(self.splits.values()) - 1) > 1e-9:
+            raise ValueError("split shares must sum to 1")
+        return self
+
+
 class ComponentSpec(BaseModel):
     """A pluggable component: `type` selects the class, `params` go to its constructor."""
 
@@ -123,6 +177,7 @@ class Config(BaseModel):
     data: DataConfig = Field(default_factory=DataConfig)
     features: FeatureConfig
     playlists: PlaylistConfig = Field(default_factory=PlaylistConfig)
+    real_playlists: RealPlaylistConfig = Field(default_factory=RealPlaylistConfig)
     evaluation: EvalConfig = Field(default_factory=EvalConfig)
     pipelines: dict[str, PipelineSpec]
 

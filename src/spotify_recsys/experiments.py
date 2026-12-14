@@ -7,9 +7,11 @@ then lists changes to apply. Each change sets one config value by dotted path, e
 - `variants`: named sets of changes, e.g. one per feature-engineering step.
 - `grid`: paths mapped to lists of values. Every combination runs, for every variant.
 
-Changes to `playlists.*` (benchmark settings such as `popularity_bias`) re-sample the
-benchmark in memory with the same seeds, including the training playlists that learned
-features are fit on. The files in data/processed are only used for the base settings.
+`benchmark` (synthetic or real) applies to every run; leave it out to use the base config's.
+On the synthetic benchmark, changes to `playlists.*` (sampler settings such as
+`popularity_bias`) re-sample the playlists in memory with the same seeds, including the
+training playlists that learned features are fit on. The files in data/processed are only
+used for the base settings. Real playlists always come from data/processed.
 
 Catalogs and playlists are cached, so a grid over pipeline parameters encodes features and
 samples playlists once. Results go to artifacts/sweeps/<stamp>_<name>/ as CSV and a markdown
@@ -30,7 +32,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from spotify_recsys.catalog import Catalog
-from spotify_recsys.config import Config, load_config
+from spotify_recsys.config import Benchmark, Config, load_config
 from spotify_recsys.evaluation.evaluate import (
     EvalResult,
     evaluate_pipeline,
@@ -45,6 +47,7 @@ class SweepSpec(BaseModel):
     name: str
     base: Path = Path("configs/default.yaml")
     split: str = "val"
+    benchmark: Benchmark | None = None
     pipelines: list[str] = Field(min_length=1)
     variants: dict[str, dict[str, Any]] = Field(default_factory=lambda: {"base": {}})
     grid: dict[str, list[Any]] = Field(default_factory=dict)
@@ -79,12 +82,18 @@ def set_path(config: dict[str, Any], path: str, value: Any) -> None:
 def expand(spec: SweepSpec) -> Iterator[tuple[str, Config]]:
     """Yield (label, config) for every variant x grid point."""
     base = yaml.safe_load(spec.base.read_text())
+    if spec.benchmark is not None:
+        set_path(base, "data.benchmark", spec.benchmark)
     paths = list(spec.grid)
     for name, changes in spec.variants.items():
         for values in itertools.product(*spec.grid.values()):
             config = _deepcopy(base)
             for path, value in [*changes.items(), *zip(paths, values, strict=True)]:
                 set_path(config, path, value)
+            if config.get("data", {}).get("benchmark") == "real" and any(
+                p.startswith("playlists.") for p in [*changes, *paths]
+            ):
+                raise ValueError("playlists.* settings only apply to the synthetic benchmark")
             grid_label = ", ".join(
                 f"{p.rsplit('.', 1)[-1]}={v}" for p, v in zip(paths, values, strict=True)
             )
@@ -140,7 +149,7 @@ class _Context:
         fit_playlists = None
         if config.features.learned:
             fit_playlists = self.benchmarks.get(config, config.features.fit_split)
-            key += f"|{config.playlists.model_dump_json()}"
+            key += f"|{config.data.benchmark}|{config.playlists.model_dump_json()}"
         if key not in self.catalogs:
             self.catalogs[key] = load_catalog(config, fit_playlists)
         playlists = self.benchmarks.get(config, spec.split)[: spec.limit]
@@ -172,7 +181,8 @@ def _run_in_worker(spec: SweepSpec, label: str, config: Config) -> list[SweepRun
 
 
 class _Benchmarks:
-    """Playlists per (benchmark settings, split): from disk for the base settings, else sampled."""
+    """Playlists per (benchmark, split): from disk for real playlists and the base synthetic
+    settings, else sampled."""
 
     def __init__(self, base: Config):
         self.base = base
@@ -180,14 +190,17 @@ class _Benchmarks:
         self._sampling_catalogs: dict[Path, Catalog] = {}
 
     def get(self, config: Config, split: str) -> list[EvalPlaylist]:
-        on_disk = config.playlists == self.base.playlists and config.data == self.base.data
-        key = ("disk" if on_disk else config.playlists.model_dump_json(), split)
+        path = config.data.playlists_path(split)
+        on_disk = config.data.benchmark == "real" or (
+            config.playlists == self.base.playlists
+            and config.data.tracks_path == self.base.data.tracks_path
+        )
+        sampled = f"{config.data.tracks_path}|{config.playlists.model_dump_json()}"
+        key = (str(path) if on_disk else sampled, split)
         if key not in self._cache:
-            self._cache[key] = (
-                load_playlists(config.data.playlists_path(split))
-                if on_disk
-                else self._sample(config, split)
-            )
+            if on_disk and not path.exists():
+                raise FileNotFoundError(f"{path} not found; {config.data.make_playlists_hint}")
+            self._cache[key] = load_playlists(path) if on_disk else self._sample(config, split)
         return self._cache[key]
 
     def _sample(self, config: Config, split: str) -> list[EvalPlaylist]:

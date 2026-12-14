@@ -50,11 +50,13 @@ milestones) and a short note on what worked and what didn't.
 *Skills: retrieval, ANN indexes, systems trade-offs*
 
 - [x] Candidate-stage metric (`recsys candidates`): recall of each generator's top n at several
-      budgets, of the union, and what each generator adds. Finding: every held-out song is in a
-      seed genre, and `genre_content` puts 86% of them in its top 1,000 and 97% in its top 2,000.
-      At a fixed pool size no other source helps, so the Phase 3 pool is `genre_content`'s top N.
+      budgets, of the union, and what each generator adds. Synthetic finding: every held-out
+      song is in a seed genre, and `genre_content` puts 86% of them in its top 1,000 and 97% in
+      its top 2,000, so no other source helps at a fixed pool size. Real playlists overturned
+      this (below).
 - [x] Same-artist generator: precise (a quarter of held-out songs among about 360 candidates)
-      but redundant with `genre_content` here; use artist overlap as a ranking feature instead.
+      but redundant with `genre_content` on the synthetic benchmark. On real playlists it is
+      the best baseline.
       Genre co-occurrence was dropped: it can only retrieve tracks outside the seed genres,
       where this benchmark has no held-out songs.
 - [x] Nearest-neighbour index (`index.py`, FAISS): exact and HNSW behind one interface, with
@@ -65,14 +67,35 @@ milestones) and a short note on what worked and what didn't.
 - [x] Faster evaluation: profiling found SciPy's `logsumexp` dominating kernel scoring; NumPy
       halves `genre_content`'s time per playlist. Sweeps run variants in parallel
       (`recsys sweep --jobs N`), about 3× faster on this 8-core laptop.
-- [ ] Larger catalog (the expanded dataset, next): where do brute-force scoring and
-      `genre_content`'s exact pool scan stop being enough? The filtered HNSW index is the
-      intended path for genre-constrained retrieval at that scale.
+- [x] Real playlists (`data/real_playlists.py`, `notebooks/03_real_playlists.ipynb`): the
+      Spotify Playlists dataset (Pichl et al., 2015; CC BY 4.0), matched to the catalog by
+      name and first artist, without auto-generated lists, album copies, libraries, and
+      copies of one playlist; 8,329 playlists split by user. It is now the default benchmark
+      (`--benchmark real`); the synthetic one stays as a controlled testbed. The Million
+      Playlist Dataset is no longer distributed, and its license covered only the 2018
+      challenge.
+- [x] Baselines and retrieval re-run on real playlists. The Phase 1 heuristic's lead is gone
+      (−0.005 recall@100 vs. `genre_popularity` on test; +6% after re-tuning on real val).
+      `same_artist` is the best baseline (0.265 recall@100, +80%). Retrieval is no longer
+      solved by genre: 81% of held-out songs are in a seed genre, and the genre retrievers'
+      top 2,000 hold 55–57%. A co-occurrence count over train playlists puts 43% in its top 100.
+- [ ] Larger catalog: where do brute-force scoring and `genre_content`'s exact pool scan stop
+      being enough? The filtered HNSW index is the intended path for genre-constrained
+      retrieval at that scale. The Kaggle 600k-track dataset (CDLA-Sharing-1.0, artist-level
+      genres) would also triple the matched real playlists (42k with 20+ songs).
 
 ## Phase 3: Learning to rank
 
 *Skills: supervised ranking, feature pipelines, leakage control, hyperparameter tuning*
 
+Everything here trains on the real train playlists and is judged on real val and test. The
+baselines to beat are `same_artist` (recall@100) and `artist_hybrid` (NDCG@10).
+
+- [ ] Co-occurrence retrieval first: score songs by how often they share a train playlist with
+      the seeds (item-item counts, then normalized variants such as cosine or BM25 weighting).
+      The notebook's plain count puts 43% of real val held-out songs in its top 100, far ahead
+      of every current generator. Measure it with `recsys candidates` next to `same_artist`
+      and the genre retrievers, then decide the candidate pool.
 - [ ] Training data from the `train` playlists: one row per (playlist, candidate) from the
       candidate pool, labeled 1 if the candidate is in the holdout. Retrieval supplies hard
       negatives for free.
@@ -81,13 +104,17 @@ milestones) and a short note on what worked and what didn't.
       overlap, popularity, explicit, duration. From the EDA: song-level popularity (max over a
       song's copies) with a zero-popularity flag, popularity percentile within the genre, and
       the genre's audio separability. From Phase 1: the `genre_content` score and its three
-      terms, and distances in the KISSME space. The baseline to beat is `genre_content`.
+      terms, and distances in the KISSME space (re-fit on real playlists, it weights loudness
+      and the instrumental flag). From the real playlists: co-occurrence scores, the number of
+      seeds sharing an artist with the candidate, and the playlist's segment signals (top
+      artist and genre shares).
 - [ ] Make the sound term's strength learnable, or use an absolute kernel width in KISSME
       space instead of the median heuristic. The Phase 1 sensitivity check found that a weak
       but nonzero learned metric still gets full influence.
-- [ ] Re-run the sensitivity grid with the learned ranker. The Phase 1 check showed that fixed
-      combination weights don't transfer when the mix of signals changes; a ranker trained on
-      each variant's train playlists should adapt
+- [ ] Re-run the synthetic sensitivity grid with the learned ranker. The Phase 1 check showed
+      that fixed combination weights don't transfer when the mix of signals changes, and the
+      real playlists confirmed it; a ranker trained on each variant's train playlists should
+      adapt
 - [ ] LightGBM with the `lambdarank` objective; tune with Optuna on val; SHAP and ablations
 - [ ] Pointwise logistic-regression baseline to test whether listwise training actually helps
 
@@ -95,7 +122,10 @@ milestones) and a short note on what worked and what didn't.
 
 *Skills: deep learning (PyTorch), contrastive learning, fine-tuning pretrained models*
 
-- [ ] item2vec: word2vec trained on the `train` playlists
+- [ ] item2vec: word2vec trained on the real `train` playlists (and the small playlists of
+      train users that the benchmark leaves out, in `real_playlist_tracks.parquet`). Compare
+      against the co-occurrence counts from Phase 3: embeddings should help most on songs
+      with few co-occurrences.
 - [ ] Two-tower model: a playlist tower (pooling or attention over the seeds) and an item tower
       (audio features plus genre and artist embeddings), trained with in-batch negatives and
       sampled softmax, served as a retriever through the ANN index
@@ -103,12 +133,11 @@ milestones) and a short note on what worked and what didn't.
       it contrastively on playlist co-occurrence; measure the lift over the frozen encoder. The
       EDA suggests the biggest gains in language and regional genres (spanish, swedish, malay,
       turkish), which are the least separable in audio space
-- [ ] Key and mode encodings (key on the circle of fifths, major/minor), which only matter once
-      relevance comes from real listening rather than the synthetic mood recipe
-- [ ] Real playlists: this dataset's `track_id`s are Spotify IDs, so they can be joined to the
-      Spotify Million Playlist Dataset (gated; requires registration). Measure the overlap. If
-      it is large enough, real co-occurrence replaces synthetic relevance for both training and
-      evaluation, which is the biggest realism upgrade available.
+- [ ] Key and mode encodings (key on the circle of fifths, major/minor), now testable on real
+      playlists
+- [ ] Playlist names as context: the real playlists' names predict their sound (sleep, study,
+      workout, party, metal in `03_real_playlists.ipynb`), so a name embedding can steer
+      continuation and help playlists with few seeds
 
 ## Phase 5: Agentic recommendations with an LLM
 
@@ -127,9 +156,10 @@ milestones) and a short note on what worked and what didn't.
 - [ ] LLM reranking with explanations for the top N; compare against LTR on the same benchmark,
       including cost and latency per request
 - [ ] Evaluation: (a) synthetic intents with known answers (e.g. hold out the high-energy part
-      of a playlist and ask for "more energetic"), (b) the rate at which constraints such as
-      filters are respected, (c) an LLM judge with a rubric, checked against a small
-      hand-labeled set
+      of a playlist and ask for "more energetic"), (b) real playlist names as intents: does
+      "something for a run" move recommendations toward the audio profile of real workout
+      playlists?, (c) the rate at which constraints such as filters are respected, (d) an LLM
+      judge with a rubric, checked against a small hand-labeled set
 
 ## Phase 6: Productionization
 

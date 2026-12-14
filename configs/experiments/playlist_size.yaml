@@ -4,6 +4,7 @@
 # the held-out half (10 seeds). The learned metric is re-fit on each variant's train playlists.
 name: playlist_size
 split: val
+benchmark: synthetic
 pipelines: [genre_popularity, genre_content]
 variants:
   "total: 5 seeds + 5 held out":

@@ -3,6 +3,7 @@
 # sets the shortlist size per seed. Compare recall and latency against the exact variant.
 name: ann
 split: val
+benchmark: synthetic
 pipelines: [content_knn, content_kde]
 variants:
   exact:

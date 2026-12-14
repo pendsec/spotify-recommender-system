@@ -70,13 +70,18 @@ def clean_tracks(raw: pd.DataFrame) -> pd.DataFrame:
     tracks = tracks.reset_index()
 
     tracks["artist_list"] = tracks["artists"].str.split(";").map(lambda xs: [a.strip() for a in xs])
-    song_name = _normalize(tracks["track_name"]).str.replace(REISSUE_SUFFIX, "", regex=True)
-    tracks["song_key"] = song_name + " - " + _normalize(tracks["artists"])
+    tracks["song_key"] = song_name(tracks["track_name"]) + " - " + normalize(tracks["artists"])
     return tracks
 
 
-def _normalize(s: pd.Series) -> pd.Series:
+def normalize(s: pd.Series) -> pd.Series:
+    """Lowercase and collapse whitespace."""
     return s.str.lower().str.split().str.join(" ")
+
+
+def song_name(track_names: pd.Series) -> pd.Series:
+    """Normalized track name without re-issue suffixes: the name part of `song_key`."""
+    return normalize(track_names).str.replace(REISSUE_SUFFIX, "", regex=True)
 
 
 def run_preprocess(raw_path: Path, out_path: Path) -> dict[str, int]:

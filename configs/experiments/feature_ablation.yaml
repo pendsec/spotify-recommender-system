@@ -3,6 +3,7 @@
 # Every variant spells out all feature settings, so results don't depend on the base config.
 name: feature_ablation
 split: val
+benchmark: synthetic
 pipelines: [content_knn, genre_content]
 variants:
   v0:

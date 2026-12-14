@@ -113,7 +113,7 @@ def load_catalog(config: Config, fit_playlists: Sequence[EvalPlaylist] | None = 
             if not path.exists():
                 raise FileNotFoundError(
                     f"projection {config.features.projection!r} learns from {path}; "
-                    "run `recsys make-playlists` first"
+                    f"{config.data.make_playlists_hint} first"
                 )
             fit_playlists = load_playlists(path)
         groups = playlist_groups(tracks, fit_playlists)

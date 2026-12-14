@@ -4,6 +4,12 @@
 data:
   raw_dir: data/raw
   processed_dir: data/processed
+  # Playlists to fit learned features on and evaluate against. real: user playlists from the
+  # Spotify Playlists dataset matched to the catalog (`recsys download-playlists`, then
+  # `recsys make-playlists --benchmark real`). synthetic: sampled from the catalog's genres
+  # (`recsys make-playlists --benchmark synthetic`), a controlled testbed. Override per
+  # command with --benchmark.
+  benchmark: real
 
 features:
   # Continuous audio features used for content similarity (z-scored before use).
@@ -24,10 +30,11 @@ features:
     liveness: quantile
     instrumentalness: quantile
   flags: [instrumental]         # instrumentalness is close to binary
-  # Metric learned from the train playlists (KISSME, per-feature weights): weights features by
-  # how much more consistent they are within playlists than within genres.
+  # Metric learned from the benchmark's train playlists (KISSME, per-feature weights): weights
+  # features by how much more consistent they are within playlists than within genres.
   projection: kissme_diag
 
+# Synthetic benchmark (evaluation/playlists.py).
 playlists:
   seed: 42
   min_size: 20
@@ -40,6 +47,20 @@ playlists:
     train: 5000
     val: 1000
     test: 1000
+
+# Real benchmark (data/real_playlists.py). Sizes count songs found in the catalog; max_tracks
+# counts every track in the source playlist, to leave out whole-library dumps.
+real_playlists:
+  seed: 42
+  min_size: 20
+  max_size: 100
+  max_tracks: 500
+  max_overlap: 0.8        # Jaccard overlap with an earlier playlist that marks a copy
+  seed_fraction: 0.5
+  splits:                 # shares of users: all of a user's playlists land in one split
+    train: 0.7
+    val: 0.15
+    test: 0.15
 
 evaluation:
   split: val
@@ -89,3 +110,20 @@ pipelines:
   same_artist:
     generators:
       - type: same_artist
+
+  # genre_content re-tuned on the real val playlists (configs/experiments/
+  # real_genre_content_tuning.yaml): twice the popularity weight, twice the kernel width.
+  genre_content_real:
+    generators:
+      - type: genre_content
+        params: {bandwidth: 1.0, popularity_weight: 2.0, genre_weight: 1.0, aggregate: kde}
+
+  # Real playlists: songs by the seed artists fused with genre_content_real.
+  artist_hybrid:
+    generators:
+      - type: same_artist
+      - type: genre_content
+        params: {bandwidth: 1.0, popularity_weight: 2.0, genre_weight: 1.0, aggregate: kde}
+    ranker:
+      type: rrf
+      params: {k: 60}

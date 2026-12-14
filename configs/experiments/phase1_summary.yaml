@@ -3,6 +3,7 @@
 #   recsys sweep configs/experiments/phase1_summary.yaml --split test
 name: phase1_summary
 split: val
+benchmark: synthetic
 pipelines: [popularity, genre_popularity, content_knn, content_kde, hybrid, genre_content]
 variants:
   v0 features:

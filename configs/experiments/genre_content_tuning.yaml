@@ -4,6 +4,7 @@
 # feature spaces, but check after changing features.
 name: genre_content_tuning
 split: val
+benchmark: synthetic
 pipelines: [genre_content]
 variants:
   v0 features:

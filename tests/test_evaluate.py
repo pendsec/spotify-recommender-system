@@ -126,3 +126,81 @@ def test_cli_end_to_end(tmp_path, raw):
     # A learned metric can't be evaluated on the playlists it was fit on.
     result = runner.invoke(app, ["evaluate", "--split", "train", "--config", str(config_path)])
     assert result.exit_code != 0 and "evaluate on another split" in result.output
+
+
+def test_cli_real_benchmark(tmp_path, raw):
+    from test_real_playlists import playlist_rows, song, write_zip
+
+    from spotify_recsys.data.real_playlists import COLUMNS
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    raw.to_csv(raw_dir / "dataset.csv", index=False)
+    # 16 users with one playlist each: 6 songs from one genre, drawn deterministically.
+    rows = [
+        r
+        for u in range(16)
+        for r in playlist_rows(
+            f"user{u}",
+            f"mix {u}",
+            [song(["jazz", "rock", "techno"][u % 3], 2 + (u + 5 * j) % 30) for j in range(6)],
+        )
+    ]
+    write_zip(raw_dir / "spotify_playlists.zip", pd.DataFrame(rows, columns=COLUMNS))
+
+    config = yaml.safe_load((ROOT / "configs" / "default.yaml").read_text())
+    config["data"] = {
+        "raw_dir": str(raw_dir),
+        "processed_dir": str(tmp_path / "processed"),
+        "benchmark": "real",
+    }
+    config["real_playlists"].update(min_size=4, max_size=12, splits={"train": 0.5, "val": 0.5})
+    config["evaluation"].update(ks=KS, output_dir=str(tmp_path / "eval"))
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+
+    runner = CliRunner()
+    commands = [
+        ["preprocess"],
+        ["make-playlists"],
+        ["evaluate", "-p", "genre_content", "-p", "artist_hybrid"],
+        ["candidates", "-p", "genre_content", "-p", "same_artist", "--n", "5"],
+    ]
+    for args in commands:
+        result = runner.invoke(app, [*args, "--config", str(config_path)])
+        assert result.exit_code == 0, f"{args}: {result.output}"
+    processed = tmp_path / "processed"
+    assert (processed / "real_playlist_tracks.parquet").exists()
+    train, val = (
+        load_playlists(processed / f"real_playlists_{s}.parquet") for s in ("train", "val")
+    )
+    assert train and val
+    assert not {p.playlist_id.split("/")[0] for p in train} & {
+        p.playlist_id.split("/")[0] for p in val
+    }
+
+    # The synthetic benchmark isn't built in this project, and the error says how to build it.
+    result = runner.invoke(
+        app, ["evaluate", "--benchmark", "synthetic", "--config", str(config_path)]
+    )
+    assert result.exit_code != 0 and "make-playlists --benchmark synthetic" in result.output
+
+    experiment = {
+        "name": "real",
+        "base": str(config_path),
+        "benchmark": "real",
+        "pipelines": ["genre_content"],
+        "variants": {"plain": {"features.projection": "none"}, "kissme": {}},
+        "output_dir": str(tmp_path / "sweeps"),
+    }
+    experiment_path = tmp_path / "experiment.yaml"
+    experiment_path.write_text(yaml.safe_dump(experiment))
+    result = runner.invoke(app, ["sweep", str(experiment_path)])
+    assert result.exit_code == 0, result.output
+    assert "| kissme | genre_content |" in result.stdout
+
+    # Sampler settings can't vary on real playlists.
+    experiment["grid"] = {"playlists.popularity_bias": [0.0, 1.0]}
+    experiment_path.write_text(yaml.safe_dump(experiment))
+    result = runner.invoke(app, ["sweep", str(experiment_path)])
+    assert result.exit_code != 0 and "only apply to the synthetic benchmark" in result.output
