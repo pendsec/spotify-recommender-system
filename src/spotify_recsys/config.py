@@ -12,17 +12,12 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
-Benchmark = Literal["synthetic", "real"]
-
 
 class DataConfig(BaseModel):
     raw_dir: Path = Path("data/raw")
     processed_dir: Path = Path("data/processed")
     raw_filename: str = "dataset.csv"
     playlists_filename: str = "spotify_playlists.zip"
-    # The playlists that learned features are fit on and pipelines are evaluated against:
-    # sampled from the catalog (synthetic) or real user playlists matched to it (real).
-    benchmark: Benchmark = "synthetic"
 
     @property
     def raw_path(self) -> Path:
@@ -38,18 +33,14 @@ class DataConfig(BaseModel):
 
     @property
     def playlist_tracks_path(self) -> Path:
-        """Every real playlist's catalog songs, before the benchmark's filters."""
-        return self.processed_dir / "real_playlist_tracks.parquet"
+        """Every playlist's catalog songs, before the benchmark's filters."""
+        return self.processed_dir / "playlist_tracks.parquet"
 
     def playlists_path(self, split: str) -> Path:
-        prefix = "playlists" if self.benchmark == "synthetic" else "real_playlists"
-        return self.processed_dir / f"{prefix}_{split}.parquet"
+        return self.processed_dir / f"playlists_{split}.parquet"
 
-    @property
-    def make_playlists_hint(self) -> str:
-        """The command that creates this benchmark's playlist files."""
-        steps = "recsys download-playlists, then " if self.benchmark == "real" else ""
-        return f"run `{steps}recsys make-playlists --benchmark {self.benchmark}`"
+
+MAKE_PLAYLISTS_HINT = "run `recsys download-playlists`, then `recsys make-playlists`"
 
 
 Transform = Literal["log", "quantile"]
@@ -95,37 +86,7 @@ class FeatureConfig(BaseModel):
 
 
 class PlaylistConfig(BaseModel):
-    """How the synthetic benchmark samples playlists (evaluation/playlists.py)."""
-
-    seed: int = 42
-    min_size: int = Field(default=20, ge=2)
-    max_size: int = 50
-    seed_fraction: float = Field(default=0.5, gt=0, lt=1)
-    # Within-genre sampling weight: (1 + popularity)^popularity_bias * mood_kernel. With
-    # popularity_bias=0 and mood_bandwidth=None, tracks are sampled uniformly within a genre.
-    popularity_bias: float = Field(default=1.0, ge=0)
-    mood_bandwidth: float | None = Field(default=1.0, gt=0)
-    mood_features: list[str] = Field(
-        default_factory=lambda: ["energy", "valence", "danceability", "acousticness"]
-    )
-    strategies: dict[str, float] = Field(
-        default_factory=lambda: {"single_genre": 0.5, "multi_genre": 0.5}
-    )
-    splits: dict[str, int] = Field(
-        default_factory=lambda: {"train": 5000, "val": 1000, "test": 1000}
-    )
-
-    @model_validator(mode="after")
-    def _check(self) -> PlaylistConfig:
-        if self.max_size < self.min_size:
-            raise ValueError("max_size must be >= min_size")
-        if not self.strategies or any(w < 0 for w in self.strategies.values()):
-            raise ValueError("strategies must be a non-empty mapping of non-negative weights")
-        return self
-
-
-class RealPlaylistConfig(BaseModel):
-    """Which real playlists make the benchmark, and how they are split (data/real_playlists.py).
+    """Which playlists make the benchmark, and how they are split (data/playlists.py).
 
     Sizes count songs found in the catalog; `max_tracks` counts every track in the source
     playlist, to leave out whole-library dumps.
@@ -144,7 +105,7 @@ class RealPlaylistConfig(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _check(self) -> RealPlaylistConfig:
+    def _check(self) -> PlaylistConfig:
         if self.max_size < self.min_size:
             raise ValueError("max_size must be >= min_size")
         if not self.splits or any(w <= 0 for w in self.splits.values()):
@@ -177,7 +138,6 @@ class Config(BaseModel):
     data: DataConfig = Field(default_factory=DataConfig)
     features: FeatureConfig
     playlists: PlaylistConfig = Field(default_factory=PlaylistConfig)
-    real_playlists: RealPlaylistConfig = Field(default_factory=RealPlaylistConfig)
     evaluation: EvalConfig = Field(default_factory=EvalConfig)
     pipelines: dict[str, PipelineSpec]
 

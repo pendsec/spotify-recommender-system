@@ -1,18 +1,10 @@
-# Tune the genre_content heuristic on val: kernel width x popularity prior, for v0 features
-# and for the engineered features in configs/default.yaml. The kernel width is relative (a
-# multiple of the median distance between seeds), so its best value can carry over between
-# feature spaces, but check after changing features.
+# Tune the genre_content heuristic on val. Larger popularity_weight and smaller genre_weight
+# move it toward genre_popularity; a larger bandwidth flattens the sound term. The kernel width
+# is relative (a multiple of the median distance between seeds).
 name: genre_content_tuning
 split: val
-benchmark: synthetic
 pipelines: [genre_content]
-variants:
-  v0 features:
-    features.impute_tempo: false
-    features.transforms: {}
-    features.flags: []
-    features.projection: none
-  engineered: {}
 grid:
-  pipelines.genre_content.generators.0.params.bandwidth: [0.25, 0.35, 0.5, 0.75, 1.0]
-  pipelines.genre_content.generators.0.params.popularity_weight: [0.75, 1.0, 1.25]
+  pipelines.genre_content.generators.0.params.popularity_weight: [1.0, 2.0, 4.0]
+  pipelines.genre_content.generators.0.params.genre_weight: [0.5, 1.0, 2.0]
+  pipelines.genre_content.generators.0.params.bandwidth: [0.5, 1.0, 2.0]

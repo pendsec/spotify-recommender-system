@@ -12,12 +12,12 @@ from typing import Any
 
 import pandas as pd
 
+from spotify_recsys.data.playlists import EvalPlaylist
 from spotify_recsys.evaluation import metrics as M
-from spotify_recsys.evaluation.playlists import EvalPlaylist
 from spotify_recsys.pipeline import RecommendationPipeline
 
 # Per-playlist descriptors, kept out of the averaged metrics.
-ID_COLUMNS = ("playlist_id", "strategy", "n_seeds", "n_holdout")
+ID_COLUMNS = ("playlist_id", "segment", "n_seeds", "n_holdout")
 
 
 @dataclass
@@ -26,7 +26,7 @@ class EvalResult:
     split: str
     ks: list[int]
     summary: dict[str, float]
-    by_strategy: dict[str, dict[str, float]]
+    by_segment: dict[str, dict[str, float]]
     per_playlist: pd.DataFrame = field(repr=False)
     spec: dict[str, Any] = field(default_factory=dict)
 
@@ -37,7 +37,7 @@ class EvalResult:
             "n_playlists": len(self.per_playlist),
             "ks": self.ks,
             "summary": self.summary,
-            "by_strategy": self.by_strategy,
+            "by_segment": self.by_segment,
             "spec": self.spec,
         }
 
@@ -65,7 +65,7 @@ def evaluate_pipeline(
         relevant = set(catalog.song_codes[catalog.to_indices(pl.holdout_ids)].tolist())
         row: dict[str, Any] = {
             "playlist_id": pl.playlist_id,
-            "strategy": pl.strategy,
+            "segment": pl.segment,
             "n_seeds": len(pl.seed_ids),
             "n_holdout": len(pl.holdout_ids),
         }
@@ -92,8 +92,8 @@ def evaluate_pipeline(
     summary = {k: float(v) for k, v in df[metric_cols].mean().items()}
     summary["latency_p95_ms"] = float(df["latency_ms"].quantile(0.95))
     summary[f"coverage@{max_k}"] = M.catalog_coverage(rec_lists, len(catalog))
-    by_strategy = df.groupby("strategy")[metric_cols].mean().to_dict(orient="index")
-    return EvalResult(name, split, ks, summary, by_strategy, df, spec or {})
+    by_segment = df.groupby("segment")[metric_cols].mean().to_dict(orient="index")
+    return EvalResult(name, split, ks, summary, by_segment, df, spec or {})
 
 
 def save_result(result: EvalResult, output_dir: Path) -> Path:
@@ -124,14 +124,14 @@ def comparison_table(results: Sequence[EvalResult], metrics: Sequence[str]) -> s
     return markdown_table(["pipeline", *metrics], rows)
 
 
-def strategy_table(results: Sequence[EvalResult], metric: str) -> str:
-    """Markdown table of one metric broken down by playlist strategy."""
-    strategies = sorted({s for r in results for s in r.by_strategy})
+def segment_table(results: Sequence[EvalResult], metric: str) -> str:
+    """Markdown table of one metric broken down by playlist segment."""
+    segments = sorted({s for r in results for s in r.by_segment})
     rows = [
-        [r.pipeline, *(format_metric(r.by_strategy.get(s, {}).get(metric)) for s in strategies)]
+        [r.pipeline, *(format_metric(r.by_segment.get(s, {}).get(metric)) for s in segments)]
         for r in results
     ]
-    return markdown_table([f"{metric} by strategy", *strategies], rows)
+    return markdown_table([f"{metric} by segment", *segments], rows)
 
 
 def format_metric(value: float | None) -> str:

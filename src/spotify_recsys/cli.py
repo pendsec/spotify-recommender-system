@@ -8,34 +8,22 @@ from typing import Annotated
 import typer
 
 from spotify_recsys.catalog import Catalog
-from spotify_recsys.config import Benchmark, Config, load_config
+from spotify_recsys.config import MAKE_PLAYLISTS_HINT, Config, load_config
 
 app = typer.Typer(
     help="Spotify playlist-continuation recommender.", no_args_is_help=True, add_completion=False
 )
 
 ConfigOption = Annotated[Path, typer.Option("--config", "-c", help="YAML config file.")]
-BenchmarkOption = Annotated[
-    Benchmark | None,
-    typer.Option(help="Playlists to fit on and evaluate against. Default: from config."),
-]
 DEFAULT_CONFIG = Path("configs/default.yaml")
 
 
-def _config(path: Path, benchmark: Benchmark | None = None) -> Config:
-    """Load the config, optionally switching benchmark."""
-    cfg = load_config(path)
-    if benchmark is not None:
-        cfg.data.benchmark = benchmark
-    return cfg
-
-
 def _load_playlists(cfg: Config, split: str, limit: int | None = None) -> list:
-    from spotify_recsys.evaluation.playlists import load_playlists
+    from spotify_recsys.data.playlists import load_playlists
 
     path = cfg.data.playlists_path(split)
     if not path.exists():
-        raise typer.BadParameter(f"{path} not found; {cfg.data.make_playlists_hint}")
+        raise typer.BadParameter(f"{path} not found; {MAKE_PLAYLISTS_HINT}")
     return load_playlists(path)[:limit]
 
 
@@ -78,46 +66,30 @@ def preprocess(config: ConfigOption = DEFAULT_CONFIG) -> None:
 
 @app.command("download-playlists")
 def download_playlists(config: ConfigOption = DEFAULT_CONFIG, force: bool = False) -> None:
-    """Download the real playlists (Spotify Playlists dataset, Zenodo) into data/raw/."""
-    from spotify_recsys.data.real_playlists import download_playlists as download
+    """Download the playlists (Spotify Playlists dataset, Zenodo) into data/raw/."""
+    from spotify_recsys.data.playlists import download_playlists as download
 
     cfg = load_config(config)
     typer.echo(f"Raw playlists at {download(cfg.data.raw_playlists_path, force=force)}")
 
 
 @app.command("make-playlists")
-def make_playlists(
-    benchmark: BenchmarkOption = None, config: ConfigOption = DEFAULT_CONFIG
-) -> None:
-    """Build the train/val/test playlists: sampled (synthetic) or matched to the catalog (real)."""
-    from spotify_recsys.evaluation.playlists import PlaylistSampler, save_playlists
+def make_playlists(config: ConfigOption = DEFAULT_CONFIG) -> None:
+    """Match the playlists to the catalog, filter them, and split them into train/val/test."""
+    from spotify_recsys.data import playlists as pl
 
-    cfg = _config(config, benchmark)
+    cfg = load_config(config)
     _require_tracks(cfg)
-    # Neither benchmark uses the model features, so a plain catalog is enough (and learned
-    # features would need these playlists to exist).
-    catalog = Catalog.load(cfg.data.tracks_path, cfg.features.audio_columns)
-    if cfg.data.benchmark == "real":
-        splits = _match_real_playlists(cfg, catalog)
-    else:
-        sampler = PlaylistSampler(catalog, cfg.playlists)
-        splits = {s: sampler.sample(n, s) for s, n in cfg.playlists.splits.items()}
-    for split, playlists in splits.items():
-        path = cfg.data.playlists_path(split)
-        save_playlists(playlists, path)
-        typer.echo(f"{split:>6}: {len(playlists):,} playlists -> {path}")
-
-
-def _match_real_playlists(cfg: Config, catalog: Catalog) -> dict:
-    from spotify_recsys.data import real_playlists as real
-
     if not cfg.data.raw_playlists_path.exists():
         raise typer.BadParameter(
             f"{cfg.data.raw_playlists_path} not found; run `recsys download-playlists`"
         )
-    rows = real.read_playlist_rows(cfg.data.raw_playlists_path)
-    playlist_tracks = real.match_to_catalog(rows, catalog.tracks)
-    table = real.playlist_table(playlist_tracks, cfg.real_playlists)
+    # Matching doesn't use the model features, so a plain catalog is enough (and learned
+    # features would need these playlists to exist).
+    catalog = Catalog.load(cfg.data.tracks_path, cfg.features.audio_columns)
+    rows = pl.read_playlist_rows(cfg.data.raw_playlists_path)
+    playlist_tracks = pl.match_to_catalog(rows, catalog.tracks)
+    table = pl.playlist_table(playlist_tracks, cfg.playlists)
     playlist_tracks["split"] = playlist_tracks["playlist_id"].map(table["split"])
     playlist_tracks.to_parquet(cfg.data.playlist_tracks_path, index=False)
 
@@ -129,7 +101,10 @@ def _match_real_playlists(cfg: Config, catalog: Catalog) -> dict:
     typer.echo(f"{len(table):,} playlists with a catalog song. Left out:")
     for reason, n in table["excluded"].value_counts().drop("", errors="ignore").items():
         typer.echo(f"{reason:>16}: {n:,}")
-    return real.make_benchmark(playlist_tracks, catalog, cfg.real_playlists)
+    for split, playlists in pl.make_benchmark(playlist_tracks, catalog, cfg.playlists).items():
+        path = cfg.data.playlists_path(split)
+        pl.save_playlists(playlists, path)
+        typer.echo(f"{split:>6}: {len(playlists):,} playlists -> {path}")
 
 
 @app.command()
@@ -140,7 +115,6 @@ def evaluate(
     ] = None,
     split: Annotated[str | None, typer.Option(help="Playlist split. Default: from config.")] = None,
     limit: Annotated[int | None, typer.Option(help="Only use the first N playlists.")] = None,
-    benchmark: BenchmarkOption = None,
     config: ConfigOption = DEFAULT_CONFIG,
 ) -> None:
     """Evaluate pipelines on a playlist split and print a comparison table."""
@@ -149,11 +123,11 @@ def evaluate(
         evaluate_pipeline,
         headline_metrics,
         save_result,
-        strategy_table,
+        segment_table,
     )
     from spotify_recsys.pipeline import build_pipeline
 
-    cfg = _config(config, benchmark)
+    cfg = load_config(config)
     split = split or cfg.evaluation.split
     names = pipeline or list(cfg.pipelines)
     unknown = sorted(set(names) - set(cfg.pipelines))
@@ -181,16 +155,13 @@ def evaluate(
             spec=spec.model_dump(),
         )
         run_dir = save_result(result, cfg.evaluation.output_dir)
-        typer.echo(
-            f"{name}: done ({len(playlists):,} {cfg.data.benchmark} playlists) -> {run_dir}",
-            err=True,
-        )
+        typer.echo(f"{name}: done ({len(playlists):,} playlists) -> {run_dir}", err=True)
         results.append(result)
 
     ks = sorted(cfg.evaluation.ks)
     typer.echo(comparison_table(results, headline_metrics(ks)))
     typer.echo()
-    typer.echo(strategy_table(results, f"recall@{ks[-1]}"))
+    typer.echo(segment_table(results, f"recall@{ks[-1]}"))
 
 
 @app.command()
@@ -204,7 +175,6 @@ def candidates(
     ] = None,
     split: Annotated[str | None, typer.Option(help="Playlist split. Default: from config.")] = None,
     limit: Annotated[int | None, typer.Option(help="Only use the first N playlists.")] = None,
-    benchmark: BenchmarkOption = None,
     config: ConfigOption = DEFAULT_CONFIG,
 ) -> None:
     """Measure candidate-pool recall per generator and for their union (the ranker's ceiling)."""
@@ -213,7 +183,7 @@ def candidates(
     from spotify_recsys.evaluation.candidates import evaluate_candidates
     from spotify_recsys.pipeline import build_pipeline, check_no_leakage
 
-    cfg = _config(config, benchmark)
+    cfg = load_config(config)
     split = split or cfg.evaluation.split
     unknown = sorted(set(pipeline) - set(cfg.pipelines))
     if unknown:
@@ -234,15 +204,13 @@ def candidates(
             )
     report = evaluate_candidates(generators, catalog, playlists, n or [100, 500, 1000, 2000], split)
 
-    stamp = f"{datetime.now():%Y%m%d-%H%M%S}_{cfg.data.benchmark}_{split}"
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}_{split}"
     out = cfg.evaluation.output_dir.parent / "candidates" / stamp
     out.mkdir(parents=True, exist_ok=True)
     report.summary().to_csv(out / "summary.csv")
     report.per_playlist.to_csv(out / "per_playlist.csv", index=False)
     typer.echo(report.table())
-    typer.echo(
-        f"\n{len(playlists):,} {cfg.data.benchmark} {split} playlists; saved to {out}", err=True
-    )
+    typer.echo(f"\n{len(playlists):,} {split} playlists; saved to {out}", err=True)
 
 
 @app.command("index-bench")
@@ -255,7 +223,6 @@ def index_bench(
         str | None, typer.Option(help="Playlists whose seeds are the queries.")
     ] = None,
     limit: Annotated[int, typer.Option(help="Use the seeds of the first N playlists.")] = 300,
-    benchmark: BenchmarkOption = None,
     config: ConfigOption = DEFAULT_CONFIG,
 ) -> None:
     """Benchmark exact vs. HNSW nearest-neighbour search on the catalog's feature vectors."""
@@ -264,7 +231,7 @@ def index_bench(
     from spotify_recsys.evaluation.evaluate import format_metric, markdown_table
     from spotify_recsys.index import benchmark_index
 
-    cfg = _config(config, benchmark)
+    cfg = load_config(config)
     split = split or cfg.evaluation.split
     playlists = _load_playlists(cfg, split, limit)
     catalog = _load_catalog(cfg)
@@ -283,9 +250,6 @@ def sweep(
     experiment: Annotated[Path, typer.Argument(help="Experiment YAML (configs/experiments/).")],
     split: Annotated[str | None, typer.Option(help="Override the experiment's split.")] = None,
     limit: Annotated[int | None, typer.Option(help="Only use the first N playlists.")] = None,
-    benchmark: Annotated[
-        Benchmark | None, typer.Option(help="Override the experiment's benchmark.")
-    ] = None,
     jobs: Annotated[
         int,
         typer.Option(
@@ -300,7 +264,7 @@ def sweep(
     from spotify_recsys.experiments import load_sweep, run_sweep, save_sweep, sweep_table
 
     spec = load_sweep(experiment)
-    overrides = {"split": split, "limit": limit, "benchmark": benchmark}
+    overrides = {"split": split, "limit": limit}
     spec = spec.model_copy(update={k: v for k, v in overrides.items() if v is not None})
     base = load_config(spec.base)
     _require_tracks(base)

@@ -14,7 +14,7 @@ def config(**kwargs) -> FeatureConfig:
 
 @pytest.fixture
 def skewed(tracks: pd.DataFrame) -> pd.DataFrame:
-    """The synthetic tracks with real-data quirks: long tails and a tempo-0 track."""
+    """The made-up tracks with real-data quirks: long tails and a tempo-0 track."""
     rng = np.random.default_rng(1)
     out = tracks.copy()
     out["speechiness"] = rng.exponential(0.05, len(out)) ** 2
@@ -96,8 +96,8 @@ def test_kissme_ignores_features_that_only_separate_genres(tracks):
     kissme = FeatureEncoder(config(projection="kissme_diag")).fit(tracks, groups).input_weights()
     assert rca.idxmax() in AUDIO[:3]
     assert kissme.idxmax() == "valence"
-    # With 10-track playlists, sampling noise leaves the genre axes some weight; real training
-    # data (5,000 playlists) estimates the variances far more tightly.
+    # With 10-track playlists, sampling noise leaves the genre axes some weight; the real train
+    # split (thousands of playlists) estimates the variances far more tightly.
     assert kissme["valence"] > 1.5 * kissme[AUDIO[:3]].max()
 
     full = FeatureEncoder(config(projection="kissme")).fit(tracks, groups).input_weights()

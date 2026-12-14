@@ -1,3 +1,4 @@
+import pytest
 from conftest import ROOT
 
 from spotify_recsys.experiments import SweepSpec, expand, set_path
@@ -39,3 +40,11 @@ def test_expand_crosses_variants_with_the_grid():
 def test_expand_labels_without_a_grid():
     spec = SweepSpec(name="t", base=DEFAULT, pipelines=["genre_content"])
     assert [label for label, _ in expand(spec)] == ["base"]
+
+
+def test_playlist_settings_cant_vary_in_a_sweep():
+    spec = SweepSpec(
+        name="t", base=DEFAULT, pipelines=["genre_content"], grid={"playlists.min_size": [10, 20]}
+    )
+    with pytest.raises(ValueError, match="can't vary"):
+        list(expand(spec))

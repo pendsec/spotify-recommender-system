@@ -1,0 +1,25 @@
+# Every pipeline with v0 features, with the hand-built feature fixes, and with the default
+# features (the fixes plus KISSME fit on the train playlists). genre_content and artist_hybrid
+# were tuned on these val playlists, so their val numbers are optimistic; test is the fair
+# comparison. Tune on val; run once on test for the reported numbers:
+#   recsys sweep configs/experiments/baselines.yaml --split test
+name: baselines
+split: val
+pipelines:
+  - popularity
+  - genre_popularity
+  - content_knn
+  - content_kde
+  - hybrid
+  - genre_content
+  - same_artist
+  - artist_hybrid
+variants:
+  v0 features:
+    features.impute_tempo: false
+    features.transforms: {}
+    features.flags: []
+    features.projection: none
+  hand-built features:
+    features.projection: none
+  engineered: {}

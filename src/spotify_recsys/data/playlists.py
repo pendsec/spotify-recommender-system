@@ -1,4 +1,4 @@
-"""Real playlists: the Spotify Playlists dataset, matched to the catalog.
+"""The benchmark playlists: the Spotify Playlists dataset, matched to the catalog.
 
 Source: M. Pichl, E. Zangerle, G. Specht, "Towards a Context-Aware Music Recommendation
 Approach: What is Hidden in the Playlist Name?", ICDM Workshops 2015. Data on Zenodo
@@ -10,6 +10,9 @@ name (re-issue suffixes stripped, as in `song_key`) and artist equal the track's
 credited artist. Where several releases match, the most popular one stands in for the song;
 evaluation credits any release of a held-out song anyway. About 9% of rows match, because the
 catalog is a genre-stratified sample of 81k songs, not all of Spotify.
+
+Offline evaluation follows the playlist-continuation protocol: the model gets part of each
+playlist (the seeds) and is scored on how much of the rest (the held-out songs) it recovers.
 
 From matched playlists to the benchmark (`playlist_table` records why a playlist is left out):
 
@@ -26,7 +29,7 @@ From matched playlists to the benchmark (`playlist_table` records why a playlist
 5. Users go to train, val, or test by a hash of their ID, so no user's taste spans two splits.
 6. Each playlist is shuffled with its own seed, and the first `seed_fraction` are the seeds.
 
-`strategy` holds a segment for analysis: `one_artist` when at least half of the playlist's
+`segment` groups playlists for analysis: `one_artist` when at least half of the playlist's
 songs credit one artist, else `one_genre` when at least half share a catalog genre, else
 `mixed`. `genres` holds its two most common genres. Models never see either.
 """
@@ -39,6 +42,8 @@ import shutil
 import urllib.request
 import zipfile
 import zlib
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -46,9 +51,8 @@ import pandas as pd
 from scipy import sparse
 
 from spotify_recsys.catalog import Catalog
-from spotify_recsys.config import RealPlaylistConfig
+from spotify_recsys.config import PlaylistConfig
 from spotify_recsys.data.preprocess import normalize, song_name
-from spotify_recsys.evaluation.playlists import EvalPlaylist
 
 ZENODO_URL = "https://zenodo.org/records/2594557/files/spotify_playlists.zip?download=1"
 ZIP_MD5 = "18b7506ca8c7dc14877c5e1778530f54"
@@ -81,6 +85,15 @@ AUTO_GENERATED = frozenset(
 )
 ALBUM_COPY = re.compile(r"\S – \S")  # "Artist – Album", with an en dash
 SEGMENT_SHARE = 0.5  # share of songs one artist or genre needs for a one_* segment
+
+
+@dataclass(frozen=True)
+class EvalPlaylist:
+    playlist_id: str
+    segment: str
+    genres: tuple[str, ...]
+    seed_ids: tuple[str, ...]
+    holdout_ids: tuple[str, ...]
 
 
 def download_playlists(target: Path, force: bool = False) -> Path:
@@ -157,7 +170,7 @@ def match_to_catalog(rows: pd.DataFrame, tracks: pd.DataFrame) -> pd.DataFrame:
     ).reset_index(drop=True)
 
 
-def user_splits(user_ids: pd.Series, config: RealPlaylistConfig) -> pd.Series:
+def user_splits(user_ids: pd.Series, config: PlaylistConfig) -> pd.Series:
     """Split per user, from a seeded hash of the user ID: stable as users come and go."""
     names = list(config.splits)
     bounds = np.cumsum([config.splits[s] for s in names])
@@ -168,7 +181,7 @@ def user_splits(user_ids: pd.Series, config: RealPlaylistConfig) -> pd.Series:
     return user_ids.map(split)
 
 
-def playlist_table(playlist_tracks: pd.DataFrame, config: RealPlaylistConfig) -> pd.DataFrame:
+def playlist_table(playlist_tracks: pd.DataFrame, config: PlaylistConfig) -> pd.DataFrame:
     """One row per playlist: user_id, name, n_tracks, n_songs, split, and `excluded`.
 
     `excluded` names the first filter that leaves the playlist out of the benchmark, and is
@@ -224,7 +237,7 @@ def copies(
 
 
 def make_benchmark(
-    playlist_tracks: pd.DataFrame, catalog: Catalog, config: RealPlaylistConfig
+    playlist_tracks: pd.DataFrame, catalog: Catalog, config: PlaylistConfig
 ) -> dict[str, list[EvalPlaylist]]:
     """Benchmark playlists per split, each split into seeds and held-out songs."""
     table = playlist_table(playlist_tracks, config)
@@ -237,11 +250,11 @@ def make_benchmark(
         rng = np.random.default_rng([config.seed, zlib.crc32(str(playlist_id).encode())])
         ids = np.asarray(track_ids)[rng.permutation(len(track_ids))]
         n_seeds = min(max(1, round(len(ids) * config.seed_fraction)), len(ids) - 1)
-        strategy, genres = _segment(catalog, catalog.to_indices(ids))
+        segment, genres = _segment(catalog, catalog.to_indices(ids))
         splits[kept.at[playlist_id, "split"]].append(
             EvalPlaylist(
                 playlist_id=str(playlist_id),
-                strategy=strategy,
+                segment=segment,
                 genres=genres,
                 seed_ids=tuple(str(t) for t in ids[:n_seeds]),
                 holdout_ids=tuple(str(t) for t in ids[n_seeds:]),
@@ -261,6 +274,35 @@ def _segment(catalog: Catalog, idx: np.ndarray) -> tuple[str, tuple[str, ...]]:
     if genre_counts[top_genres[0]] >= needed:
         return "one_genre", genres
     return "mixed", genres
+
+
+def save_playlists(playlists: Sequence[EvalPlaylist], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "playlist_id": p.playlist_id,
+            "segment": p.segment,
+            "genres": list(p.genres),
+            "seed_ids": list(p.seed_ids),
+            "holdout_ids": list(p.holdout_ids),
+        }
+        for p in playlists
+    ]
+    pd.DataFrame(rows).to_parquet(path, index=False)
+
+
+def load_playlists(path: Path) -> list[EvalPlaylist]:
+    df = pd.read_parquet(path)
+    return [
+        EvalPlaylist(
+            playlist_id=r.playlist_id,
+            segment=r.segment,
+            genres=tuple(r.genres),
+            seed_ids=tuple(r.seed_ids),
+            holdout_ids=tuple(r.holdout_ids),
+        )
+        for r in df.itertuples(index=False)
+    ]
 
 
 def _md5(path: Path) -> str:

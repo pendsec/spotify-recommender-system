@@ -1,8 +1,7 @@
 # Centroid vs. kernel density over the seeds, for the genre_content heuristic. The results CSV
-# has per-strategy columns (single_genre:..., multi_genre:...) for the two-genre comparison.
+# has per-segment columns (one_artist:..., one_genre:..., mixed:...).
 name: aggregation
 split: val
-benchmark: synthetic
 pipelines: [genre_content]
 grid:
   pipelines.genre_content.generators.0.params.aggregate: [centroid, kde]

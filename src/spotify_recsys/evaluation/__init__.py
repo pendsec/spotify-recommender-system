@@ -1,1 +1,1 @@
-"""Offline evaluation: synthetic playlist benchmark, metrics, and the evaluation runner."""
+"""Offline evaluation: metrics, the evaluation runner, and candidate-pool recall."""

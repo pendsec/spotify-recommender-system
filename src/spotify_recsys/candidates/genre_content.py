@@ -27,8 +27,8 @@ class GenreContentGenerator(CandidateGenerator):
     independent of sound, so it enters as its own term. The weights are tuned on val. Phase 3
     replaces this hand-built formula with a learned ranker.
 
-    aggregate="kde" (default) sums a Gaussian kernel over the seeds, so two-genre playlists
-    keep both modes. "centroid" uses the seed mean, for comparison.
+    aggregate="kde" (default) sums a Gaussian kernel over the seeds, so a playlist that mixes
+    styles keeps every mode. "centroid" uses the seed mean, for comparison.
     """
 
     name = "genre_content"

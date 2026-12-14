@@ -21,8 +21,8 @@ import pandas as pd
 
 from spotify_recsys.candidates.base import CandidateGenerator
 from spotify_recsys.catalog import Catalog
+from spotify_recsys.data.playlists import EvalPlaylist
 from spotify_recsys.evaluation.evaluate import format_metric, markdown_table
-from spotify_recsys.evaluation.playlists import EvalPlaylist
 
 UNION = "union"
 
@@ -80,7 +80,7 @@ def evaluate_candidates(
         held_out = set(catalog.song_codes[catalog.to_indices(playlist.holdout_ids)].tolist())
         row: dict[str, object] = {
             "playlist_id": playlist.playlist_id,
-            "strategy": playlist.strategy,
+            "segment": playlist.segment,
         }
 
         retrieved: dict[str, np.ndarray] = {}

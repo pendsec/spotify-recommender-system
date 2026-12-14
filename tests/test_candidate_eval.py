@@ -2,14 +2,12 @@ import pytest
 
 from spotify_recsys.candidates import GenreContentGenerator, SameArtistGenerator
 from spotify_recsys.evaluation.candidates import UNION, evaluate_candidates
-from spotify_recsys.evaluation.playlists import PlaylistSampler
 
 NS = [5, 10, 40]
 
 
 @pytest.fixture
-def report(catalog, playlist_config):
-    playlists = PlaylistSampler(catalog, playlist_config).sample(20, "val")
+def report(catalog, playlists):
     generators = [
         ("genre_content", GenreContentGenerator().fit(catalog)),
         ("same_artist", SameArtistGenerator().fit(catalog)),
@@ -31,8 +29,7 @@ def test_candidate_report(report):
     assert "| union |" in report.table()
 
 
-def test_candidate_labels_must_be_unique(catalog, playlist_config):
-    playlists = PlaylistSampler(catalog, playlist_config).sample(2, "val")
+def test_candidate_labels_must_be_unique(catalog, playlists):
     generator = GenreContentGenerator().fit(catalog)
     with pytest.raises(ValueError, match="unique"):
-        evaluate_candidates([("a", generator), ("a", generator)], catalog, playlists, NS, "val")
+        evaluate_candidates([("a", generator), ("a", generator)], catalog, playlists[:2], NS, "val")

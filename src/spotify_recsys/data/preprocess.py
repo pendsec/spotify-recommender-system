@@ -61,6 +61,11 @@ def load_raw(path: Path) -> pd.DataFrame:
 
 
 def clean_tracks(raw: pd.DataFrame) -> pd.DataFrame:
+    """One row per track: drop rows missing a name, collapse the per-genre duplicates.
+
+    A track's `genres` list gathers its genre labels and its popularity is the max over its
+    rows. Adds `artist_list` (the `;`-separated artists) and `song_key`.
+    """
     df = raw.dropna(subset=["track_id", "track_name", "artists", "album_name"])
 
     by_track = df.groupby("track_id", sort=False)

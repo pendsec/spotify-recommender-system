@@ -19,8 +19,8 @@ from spotify_recsys.candidates import (
     SameArtistGenerator,
 )
 from spotify_recsys.catalog import Catalog
-from spotify_recsys.config import ComponentSpec, Config, PipelineSpec
-from spotify_recsys.evaluation.playlists import EvalPlaylist, load_playlists
+from spotify_recsys.config import MAKE_PLAYLISTS_HINT, ComponentSpec, Config, PipelineSpec
+from spotify_recsys.data.playlists import EvalPlaylist, load_playlists
 from spotify_recsys.ranking import Ranker, ReciprocalRankFusionRanker
 
 GENERATORS: dict[str, type[CandidateGenerator]] = {
@@ -113,7 +113,7 @@ def load_catalog(config: Config, fit_playlists: Sequence[EvalPlaylist] | None = 
             if not path.exists():
                 raise FileNotFoundError(
                     f"projection {config.features.projection!r} learns from {path}; "
-                    f"{config.data.make_playlists_hint} first"
+                    f"{MAKE_PLAYLISTS_HINT} first"
                 )
             fit_playlists = load_playlists(path)
         groups = playlist_groups(tracks, fit_playlists)
